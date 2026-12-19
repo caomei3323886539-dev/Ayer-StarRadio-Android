@@ -1,6 +1,7 @@
 package com.ayer.starradio.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -63,16 +64,17 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.ayer.starradio.data.LrcParser
 import com.ayer.starradio.data.LyricLine
 import com.ayer.starradio.data.ThemeSkin
@@ -80,7 +82,6 @@ import com.ayer.starradio.playback.PlaybackUiState
 import com.ayer.starradio.playback.RepeatMode
 import com.ayer.starradio.ui.LyricsUiState
 import com.ayer.starradio.ui.theme.StarTheme
-import com.ayer.starradio.ui.theme.liquidGlassBackdrop
 
 /** 正在播放 / 歌词页专用的深色氛围配色：无论应用是浅色还是深色主题，这里始终保持深色高对比。 */
 private data class NowPlayingColors(
@@ -167,6 +168,7 @@ fun NowPlayingSheet(
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
     val blockThrough = remember { MutableInteractionSource() }
+    val sheetShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
 
     Box(
         Modifier
@@ -174,24 +176,31 @@ fun NowPlayingSheet(
             .graphicsLayer {
                 val p = progress().coerceIn(0f, 1f)
                 translationY = (1f - p) * containerHeightPx
-                val corner = 28.dp * (1f - p)
-                shape = RoundedCornerShape(topStart = corner, topEnd = corner)
-                clip = p < 0.999f
+                shape = sheetShape
+                clip = p < 0.995f
                 alpha = (p * 3.2f).coerceIn(0f, 1f)
             }
             .background(npc.base)
             .clickable(interactionSource = blockThrough, indication = null, onClick = {}),
     ) {
         // 氛围背景：放大的封面 + Liquid Glass 模糊/折射（保留每首歌封面的色调）
-        if (!track.coverUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = track.coverUrl,
+        // 预模糊的 64×64 缓存图拉伸铺满：动画期间零 GPU 模糊、零背景“弹出”
+        val backdropContext = LocalContext.current
+        val coverUrl = track.coverUrl
+        var backdrop by remember(coverUrl) { mutableStateOf(BlurredBackdropCache.peek(coverUrl)) }
+        LaunchedEffect(coverUrl) {
+            if (backdrop == null && !coverUrl.isNullOrBlank()) {
+                backdrop = BlurredBackdropCache.get(backdropContext, coverUrl)
+            }
+        }
+        val blurred = backdrop
+        if (blurred != null) {
+            Image(
+                bitmap = blurred,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scale(1.4f)
-                    .liquidGlassBackdrop(radius = 60.dp),
+                filterQuality = FilterQuality.High,
+                modifier = Modifier.fillMaxSize().scale(1.15f),
             )
         }
         // 深色高饱和渐变遮罩：即使封面很亮也不会过曝
@@ -286,6 +295,14 @@ fun NowPlayingSheet(
                         Modifier
                             .fillMaxWidth(0.92f)
                             .aspectRatio(1f)
+                            .graphicsLayer {
+                                // 纯 GPU 变换：随展开进度 0.88 → 1.0 放大，并轻微上移归位
+                                val p = progress().coerceIn(0f, 1f)
+                                val s = 0.88f + 0.12f * p
+                                scaleX = s
+                                scaleY = s
+                                translationY = (1f - p) * 24.dp.toPx()
+                            }
                             .shadow(28.dp, RoundedCornerShape(24.dp)),
                         corner = 24.dp,
                     )

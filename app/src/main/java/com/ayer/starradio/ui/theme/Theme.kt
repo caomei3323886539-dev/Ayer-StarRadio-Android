@@ -8,6 +8,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -109,12 +110,18 @@ fun StarRadioTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         val useLightBarIcons = forceDarkSystemBars || palette.isDark
+        // 仅在目标状态真正翻转时才写入系统栏外观，避免动画过程中重复触发窗口更新
+        val lastApplied = remember { booleanArrayOf(false) }
+        val appliedOnce = remember { booleanArrayOf(false) }
         SideEffect {
+            if (appliedOnce[0] && lastApplied[0] == useLightBarIcons) return@SideEffect
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !useLightBarIcons
                 isAppearanceLightNavigationBars = !useLightBarIcons
             }
+            lastApplied[0] = useLightBarIcons
+            appliedOnce[0] = true
         }
     }
     CompositionLocalProvider(LocalStarPalette provides palette) {

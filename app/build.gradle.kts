@@ -13,13 +13,17 @@ android {
         applicationId = "com.ayer.starradio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.0-alpha4"
+        versionCode = 5
+        versionName = "1.0.0-alpha5"
     }
 
     buildTypes {
         release {
+            // 发布速度构建：关闭调试，保证流畅度；不开启 R8 以避免序列化/Media3/Coil 反射风险；
+            // 使用 debug 签名，可直接覆盖安装旧版 alpha 而无需卸载
+            isDebuggable = false
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {

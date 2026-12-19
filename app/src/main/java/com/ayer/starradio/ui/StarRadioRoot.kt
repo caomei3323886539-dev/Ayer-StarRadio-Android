@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +60,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.ayer.starradio.ui.components.BlurredBackdropCache
 import com.ayer.starradio.ui.components.MiniPlayerBar
 import com.ayer.starradio.ui.components.NowPlayingSheet
 import com.ayer.starradio.ui.screens.HomeScreen
@@ -80,7 +82,7 @@ fun StarRadioRoot(vm: StarRadioViewModel = viewModel()) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     val nowPlayingProgress = remember { Animatable(if (isNowPlayingOpen) 1f else 0f) }
-    val darkSystemBars by remember { derivedStateOf { nowPlayingProgress.value > 0.35f } }
+    val darkSystemBars by remember { derivedStateOf { nowPlayingProgress.value > 0.5f } }
 
     StarRadioTheme(
         skin = prefs.themeSkin,
@@ -114,17 +116,24 @@ private fun StarRadioScaffold(
     val currentRoute = backStack?.destination?.route ?: Tab.HOME.route
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val sheetSpring = remember { spring<Float>(dampingRatio = 0.86f, stiffness = 360f) }
+    val openSpring = remember { spring<Float>(dampingRatio = 0.88f, stiffness = 380f) }
+    val closeSpring = remember { spring<Float>(dampingRatio = 0.92f, stiffness = 420f) }
+    // 当前曲目变化时提前预热模糊氛围背景，点开迷你播放器前就已在内存中
+    val prewarmContext = LocalContext.current
+    val currentCoverUrl = playback.currentTrack?.coverUrl
+    LaunchedEffect(currentCoverUrl) {
+        if (!currentCoverUrl.isNullOrBlank()) BlurredBackdropCache.get(prewarmContext, currentCoverUrl)
+    }
 
     fun openNowPlaying() {
         if (!playback.hasTrack) return
         onNowPlayingOpenChange(true)
-        scope.launch { nowPlayingProgress.animateTo(1f, sheetSpring) }
+        scope.launch { nowPlayingProgress.animateTo(1f, openSpring) }
     }
 
     fun closeNowPlaying() {
         onNowPlayingOpenChange(false)
-        scope.launch { nowPlayingProgress.animateTo(0f, sheetSpring) }
+        scope.launch { nowPlayingProgress.animateTo(0f, closeSpring) }
     }
 
     BackHandler(enabled = isNowPlayingOpen) { closeNowPlaying() }
@@ -138,13 +147,15 @@ private fun StarRadioScaffold(
     LaunchedEffect(playback.hasTrack) {
         if (!playback.hasTrack && (isNowPlayingOpen || nowPlayingProgress.value > 0f)) {
             onNowPlayingOpenChange(false)
-            nowPlayingProgress.animateTo(0f, sheetSpring)
+            nowPlayingProgress.animateTo(0f, closeSpring)
         }
     }
 
     val recentIds = remember(prefs.history) { prefs.history.map { it.trackId } }
     val bottomSpace = if (playback.hasTrack) 150.dp else 84.dp
     val showNowPlayingOverlay by remember { derivedStateOf { nowPlayingProgress.value > 0.001f } }
+
+    val mainShape = remember { RoundedCornerShape(20.dp) }
 
     // 底层纯黑背景，配合主界面缩小时的圆角与景深（Apple Music / iOS 风格）
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -159,9 +170,8 @@ private fun StarRadioScaffold(
                     val s = 1f - 0.06f * p
                     scaleX = s
                     scaleY = s
-                    val corner = 22.dp * p
-                    shape = RoundedCornerShape(topStart = corner, topEnd = corner)
-                    clip = p > 0.001f
+                    shape = mainShape
+                    clip = p > 0.005f
                 }
                 .drawWithContent {
                     drawContent()
@@ -247,6 +257,12 @@ private fun StarRadioScaffold(
                         ) {
                             MiniPlayerBar(
                                 state = playback,
+                                modifier = Modifier.graphicsLayer {
+                                    val p = nowPlayingProgress.value.coerceIn(0f, 1f)
+                                    val t = (p / 0.25f).coerceIn(0f, 1f)
+                                    alpha = 1f - t
+                                    translationY = t * 28.dp.toPx()
+                                },
                                 onOpen = { openNowPlaying() },
                                 onTogglePlayPause = { vm.player.togglePlayPause() },
                                 onNext = { vm.player.skipNext() },
