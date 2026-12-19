@@ -11,8 +11,9 @@ import com.ayer.starradio.data.ThemeSkin
  *  - DEFAULT：常态应用图标（极简原版 Concept U，星音蓝白） → .MainActivityDefault
  *  - SLETIA ：斯蕾缇娅主题皮肤图标（立绘主题色底 Concept U+） → .MainActivitySletia
  *
- * 始终保证恰好一个 alias 处于启用状态：先启用目标，再禁用另一个。
- * 部分桌面启动器会延迟几秒刷新图标，少数启动器切换瞬间可能短暂移除图标。
+ * 为避免前台禁用当前 LAUNCHER alias 时被系统立刻杀进程/退出应用，
+ * 仅在应用退到后台（MainActivity.onStop 且非配置变更）时调用 [applyPendingIconIfNeeded]。
+ * 始终先启用目标 alias，再禁用旧 alias。
  */
 object AppIconManager {
     private const val TAG = "AppIconManager"
@@ -25,17 +26,20 @@ object AppIconManager {
         if (sletiaState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) ThemeSkin.SLETIA else ThemeSkin.DEFAULT
     }.getOrDefault(ThemeSkin.DEFAULT)
 
-    /** 返回是否执行成功（已是目标状态也视为成功）。 */
-    fun applyIcon(context: Context, skin: ThemeSkin): Boolean = runCatching {
-        if (currentIconSkin(context) == skin) return true
+    fun hasPendingChange(context: Context, desired: ThemeSkin): Boolean =
+        currentIconSkin(context) != desired
+
+    /** 仅当目标图标与当前已启用的 alias 不一致时才触发 PackageManager 切换。 */
+    fun applyPendingIconIfNeeded(context: Context, desired: ThemeSkin): Boolean = runCatching {
+        if (currentIconSkin(context) == desired) return true
         val pm = context.packageManager
-        val enable = ComponentName(context.packageName, if (skin == ThemeSkin.SLETIA) ALIAS_SLETIA else ALIAS_DEFAULT)
-        val disable = ComponentName(context.packageName, if (skin == ThemeSkin.SLETIA) ALIAS_DEFAULT else ALIAS_SLETIA)
+        val enable = ComponentName(context.packageName, if (desired == ThemeSkin.SLETIA) ALIAS_SLETIA else ALIAS_DEFAULT)
+        val disable = ComponentName(context.packageName, if (desired == ThemeSkin.SLETIA) ALIAS_DEFAULT else ALIAS_SLETIA)
         pm.setComponentEnabledSetting(enable, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
         pm.setComponentEnabledSetting(disable, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
         true
     }.getOrElse {
-        Log.w(TAG, "applyIcon failed", it)
+        Log.w(TAG, "applyPendingIconIfNeeded failed", it)
         false
     }
 }

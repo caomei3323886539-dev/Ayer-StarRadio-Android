@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.ayer.starradio.icon.AppIconManager
 import com.ayer.starradio.ui.StarRadioRoot
 
 class MainActivity : ComponentActivity() {
@@ -21,6 +22,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         setContent { StarRadioRoot() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 仅在真正退到后台（非屏幕旋转/配置变更）时延迟切换桌面图标，防止前台切 alias 被系统强杀
+        if (!isChangingConfigurations) {
+            val desired = (application as? StarRadioApplication)?.desiredLauncherIcon
+            if (desired != null) {
+                AppIconManager.applyPendingIconIfNeeded(applicationContext, desired)
+            }
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

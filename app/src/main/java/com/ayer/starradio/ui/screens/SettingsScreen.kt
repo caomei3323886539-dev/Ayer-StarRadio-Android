@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import com.ayer.starradio.R
 import com.ayer.starradio.data.CatalogState
 import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.data.UserPreferences
+import com.ayer.starradio.icon.AppIconManager
 import com.ayer.starradio.ui.components.formatBytes
 import com.ayer.starradio.ui.theme.StarTheme
 import com.ayer.starradio.ui.theme.liquidGlass
@@ -59,7 +61,10 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
 ) {
     val palette = StarTheme.palette
+    val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+    val desiredIcon = if (prefs.syncLauncherIcon) prefs.themeSkin else prefs.launcherIconSkin
+    val hasPendingIcon = remember(desiredIcon) { AppIconManager.hasPendingChange(context, desiredIcon) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -99,7 +104,7 @@ fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("切换主题时同步更换桌面图标", color = palette.onBackground, fontSize = 15.sp)
-                        Text("部分桌面启动器会延迟几秒刷新图标", color = palette.onBackgroundMuted, fontSize = 12.sp)
+                        Text("返回桌面后自动更新，不会中断当前播放", color = palette.onBackgroundMuted, fontSize = 12.sp)
                     }
                     Switch(
                         checked = prefs.syncLauncherIcon,
@@ -115,6 +120,15 @@ fun SettingsScreen(
                         IconChoice("常态图标", R.drawable.icon_preview_default, prefs.launcherIconSkin == ThemeSkin.DEFAULT) { onSelectIcon(ThemeSkin.DEFAULT) }
                         IconChoice("斯蕾缇娅图标", R.drawable.icon_preview_sletia, prefs.launcherIconSkin == ThemeSkin.SLETIA) { onSelectIcon(ThemeSkin.SLETIA) }
                     }
+                }
+                if (hasPendingIcon) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "已选择新桌面图标，返回桌面后图标将自动更新",
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }

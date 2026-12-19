@@ -98,13 +98,20 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { prefsRepo.toggleFavorite(trackId) }
     }
 
+    /**
+     * 纯应用内响应式主题切换：仅更新 DataStore 状态，绝不调用 PackageManager 或 recreate()。
+     * 若开启了「同步更换桌面图标」，仅记录期望图标并在返回桌面（onStop）时延迟更新。
+     */
     fun setThemeSkin(skin: ThemeSkin) {
         viewModelScope.launch {
             prefsRepo.setThemeSkin(skin)
             val p = prefsRepo.preferences.first()
             if (p.syncLauncherIcon) {
-                AppIconManager.applyIcon(appCtx, skin)
+                appCtx.desiredLauncherIcon = skin
                 prefsRepo.setLauncherIconSkin(skin)
+                if (AppIconManager.hasPendingChange(appCtx, skin)) {
+                    _message.value = "已选择，返回桌面后图标将自动更新"
+                }
             }
         }
     }
@@ -114,17 +121,23 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
             prefsRepo.setSyncLauncherIcon(enabled)
             if (enabled) {
                 val skin = prefsRepo.preferences.first().themeSkin
-                AppIconManager.applyIcon(appCtx, skin)
+                appCtx.desiredLauncherIcon = skin
                 prefsRepo.setLauncherIconSkin(skin)
+                if (AppIconManager.hasPendingChange(appCtx, skin)) {
+                    _message.value = "已选择，返回桌面后图标将自动更新"
+                }
             }
         }
     }
 
-    /** 单独设置桌面图标（仅在关闭“同步桌面图标”时使用） */
+    /** 单独设置桌面图标（仅在关闭“同步桌面图标”时使用），同样延迟到退到后台时生效。 */
     fun setLauncherIcon(skin: ThemeSkin) {
         viewModelScope.launch {
-            AppIconManager.applyIcon(appCtx, skin)
+            appCtx.desiredLauncherIcon = skin
             prefsRepo.setLauncherIconSkin(skin)
+            if (AppIconManager.hasPendingChange(appCtx, skin)) {
+                _message.value = "已选择，返回桌面后图标将自动更新"
+            }
         }
     }
 

@@ -84,6 +84,7 @@ object StarTheme {
 fun StarRadioTheme(
     skin: ThemeSkin,
     darkTheme: Boolean = isSystemInDarkTheme(),
+    forceDarkSystemBars: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val palette = when (skin) {
@@ -107,11 +108,12 @@ fun StarRadioTheme(
     }
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val useLightBarIcons = forceDarkSystemBars || palette.isDark
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !palette.isDark
-                isAppearanceLightNavigationBars = !palette.isDark
+                isAppearanceLightStatusBars = !useLightBarIcons
+                isAppearanceLightNavigationBars = !useLightBarIcons
             }
         }
     }

@@ -17,9 +17,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.StarRadio">
 
-        <!-- 真正的 Activity：不带 MAIN/LAUNCHER，桌面入口由下面两个 alias 承担 -->
+        <!-- 真正的 Activity：永久启用且不带 MAIN/LAUNCHER，桌面入口由下面两个 alias 承担 -->
         <activity
             android:name=".MainActivity"
+            android:enabled="true"
             android:exported="false"
             android:launchMode="singleTask"
             android:theme="@style/Theme.StarRadio" />

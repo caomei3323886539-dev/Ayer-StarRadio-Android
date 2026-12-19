@@ -1,12 +1,16 @@
 package com.ayer.starradio.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,15 +36,19 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +67,7 @@ import com.ayer.starradio.ui.screens.SettingsScreen
 import com.ayer.starradio.ui.theme.StarRadioTheme
 import com.ayer.starradio.ui.theme.StarTheme
 import com.ayer.starradio.ui.theme.liquidGlass
+import kotlinx.coroutines.launch
 
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     HOME("home", "立即收听", Icons.Rounded.Home),
@@ -69,13 +78,30 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
 @Composable
 fun StarRadioRoot(vm: StarRadioViewModel = viewModel()) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    StarRadioTheme(skin = prefs.themeSkin) {
-        StarRadioScaffold(vm)
+    var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    val nowPlayingProgress = remember { Animatable(if (isNowPlayingOpen) 1f else 0f) }
+    val darkSystemBars by remember { derivedStateOf { nowPlayingProgress.value > 0.35f } }
+
+    StarRadioTheme(
+        skin = prefs.themeSkin,
+        forceDarkSystemBars = darkSystemBars,
+    ) {
+        StarRadioScaffold(
+            vm = vm,
+            isNowPlayingOpen = isNowPlayingOpen,
+            onNowPlayingOpenChange = { isNowPlayingOpen = it },
+            nowPlayingProgress = nowPlayingProgress,
+        )
     }
 }
 
 @Composable
-private fun StarRadioScaffold(vm: StarRadioViewModel) {
+private fun StarRadioScaffold(
+    vm: StarRadioViewModel,
+    isNowPlayingOpen: Boolean,
+    onNowPlayingOpenChange: (Boolean) -> Unit,
+    nowPlayingProgress: Animatable<Float, *>,
+) {
     val palette = StarTheme.palette
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val catalog by vm.catalogState.collectAsStateWithLifecycle()
@@ -86,8 +112,22 @@ private fun StarRadioScaffold(vm: StarRadioViewModel) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Tab.HOME.route
-    var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val sheetSpring = remember { spring<Float>(dampingRatio = 0.86f, stiffness = 360f) }
+
+    fun openNowPlaying() {
+        if (!playback.hasTrack) return
+        onNowPlayingOpenChange(true)
+        scope.launch { nowPlayingProgress.animateTo(1f, sheetSpring) }
+    }
+
+    fun closeNowPlaying() {
+        onNowPlayingOpenChange(false)
+        scope.launch { nowPlayingProgress.animateTo(0f, sheetSpring) }
+    }
+
+    BackHandler(enabled = isNowPlayingOpen) { closeNowPlaying() }
 
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
@@ -96,121 +136,169 @@ private fun StarRadioScaffold(vm: StarRadioViewModel) {
         playback.error?.let { snackbar.showSnackbar(it); vm.player.clearError() }
     }
     LaunchedEffect(playback.hasTrack) {
-        if (!playback.hasTrack) showNowPlaying = false
+        if (!playback.hasTrack && (isNowPlayingOpen || nowPlayingProgress.value > 0f)) {
+            onNowPlayingOpenChange(false)
+            nowPlayingProgress.animateTo(0f, sheetSpring)
+        }
     }
 
     val recentIds = remember(prefs.history) { prefs.history.map { it.trackId } }
     val bottomSpace = if (playback.hasTrack) 150.dp else 84.dp
+    val showNowPlayingOverlay by remember { derivedStateOf { nowPlayingProgress.value > 0.001f } }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
-        modifier = Modifier.background(palette.backgroundBrush),
-    ) { inner ->
-        Box(Modifier.fillMaxSize().background(palette.backgroundBrush)) {
-            val contentPadding = PaddingValues(
-                top = inner.calculateTopPadding(),
-                bottom = bottomSpace,
-            )
-            NavHost(
-                navController = navController,
-                startDestination = Tab.HOME.route,
-                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars),
-            ) {
-                composable(Tab.HOME.route) {
-                    HomeScreen(
-                        catalog = catalog,
-                        playback = playback,
-                        favorites = prefs.favoriteIds,
-                        recentIds = recentIds,
-                        contentPadding = contentPadding,
-                        onPlay = vm::play,
-                        onToggleFavorite = vm::toggleFavorite,
-                        onShuffleAll = {
-                            val all = catalog.tracks
-                            if (all.isNotEmpty()) {
-                                if (!playback.shuffleEnabled) vm.toggleShuffle()
-                                vm.play(all.random(), all)
+    // 底层纯黑背景，配合主界面缩小时的圆角与景深（Apple Music / iOS 风格）
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        // 主界面层：随播放页展开平滑缩放 1f -> 0.94f、顶部圆角 0dp -> 22dp、叠加柔和暗罩 0 -> 0.38f
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = nowPlayingProgress.value.coerceIn(0f, 1f)
+                    val s = 1f - 0.06f * p
+                    scaleX = s
+                    scaleY = s
+                    val corner = 22.dp * p
+                    shape = RoundedCornerShape(topStart = corner, topEnd = corner)
+                    clip = p > 0.001f
+                }
+                .drawWithContent {
+                    drawContent()
+                    val p = nowPlayingProgress.value.coerceIn(0f, 1f)
+                    if (p > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = 0.38f * p))
+                    }
+                },
+        ) {
+            Scaffold(
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = { SnackbarHost(snackbar) },
+                modifier = Modifier.background(palette.backgroundBrush),
+            ) { inner ->
+                Box(Modifier.fillMaxSize().background(palette.backgroundBrush)) {
+                    val contentPadding = PaddingValues(
+                        top = inner.calculateTopPadding(),
+                        bottom = bottomSpace,
+                    )
+                    NavHost(
+                        navController = navController,
+                        startDestination = Tab.HOME.route,
+                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars),
+                    ) {
+                        composable(Tab.HOME.route) {
+                            HomeScreen(
+                                catalog = catalog,
+                                playback = playback,
+                                favorites = prefs.favoriteIds,
+                                recentIds = recentIds,
+                                contentPadding = contentPadding,
+                                onPlay = vm::play,
+                                onToggleFavorite = vm::toggleFavorite,
+                                onShuffleAll = {
+                                    val all = catalog.tracks
+                                    if (all.isNotEmpty()) {
+                                        if (!playback.shuffleEnabled) vm.toggleShuffle()
+                                        vm.play(all.random(), all)
+                                    }
+                                },
+                            )
+                        }
+                        composable(Tab.LIBRARY.route) {
+                            LibraryScreen(
+                                catalog = catalog,
+                                playback = playback,
+                                favorites = prefs.favoriteIds,
+                                recentIds = recentIds,
+                                contentPadding = contentPadding,
+                                onPlay = vm::play,
+                                onToggleFavorite = vm::toggleFavorite,
+                                onRefresh = vm::refresh,
+                            )
+                        }
+                        composable(Tab.SETTINGS.route) {
+                            val cacheBytes = remember(catalog.lastSyncMs, currentRoute) { vm.cacheSizeBytes() }
+                            SettingsScreen(
+                                prefs = prefs,
+                                catalog = catalog,
+                                contentPadding = contentPadding,
+                                cacheBytes = cacheBytes,
+                                onSelectSkin = vm::setThemeSkin,
+                                onSyncIconChange = vm::setSyncLauncherIcon,
+                                onSelectIcon = vm::setLauncherIcon,
+                                onRefresh = vm::refresh,
+                                onClearHistory = vm::clearHistory,
+                            )
+                        }
+                    }
+
+                    Column(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(bottom = 8.dp),
+                    ) {
+                        AnimatedVisibility(
+                            visible = playback.hasTrack,
+                            enter = slideInVertically { it },
+                            exit = slideOutVertically { it },
+                        ) {
+                            MiniPlayerBar(
+                                state = playback,
+                                onOpen = { openNowPlaying() },
+                                onTogglePlayPause = { vm.player.togglePlayPause() },
+                                onNext = { vm.player.skipNext() },
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        BottomGlassNav(currentRoute = currentRoute) { tab ->
+                            navController.navigate(tab.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
                             }
-                        },
-                    )
-                }
-                composable(Tab.LIBRARY.route) {
-                    LibraryScreen(
-                        catalog = catalog,
-                        playback = playback,
-                        favorites = prefs.favoriteIds,
-                        recentIds = recentIds,
-                        contentPadding = contentPadding,
-                        onPlay = vm::play,
-                        onToggleFavorite = vm::toggleFavorite,
-                        onRefresh = vm::refresh,
-                    )
-                }
-                composable(Tab.SETTINGS.route) {
-                    val cacheBytes = remember(catalog.lastSyncMs, currentRoute) { vm.cacheSizeBytes() }
-                    SettingsScreen(
-                        prefs = prefs,
-                        catalog = catalog,
-                        contentPadding = contentPadding,
-                        cacheBytes = cacheBytes,
-                        onSelectSkin = vm::setThemeSkin,
-                        onSyncIconChange = vm::setSyncLauncherIcon,
-                        onSelectIcon = vm::setLauncherIcon,
-                        onRefresh = vm::refresh,
-                        onClearHistory = vm::clearHistory,
-                    )
-                }
-            }
-
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = 8.dp),
-            ) {
-                AnimatedVisibility(
-                    visible = playback.hasTrack,
-                    enter = slideInVertically { it },
-                    exit = slideOutVertically { it },
-                ) {
-                    MiniPlayerBar(
-                        state = playback,
-                        onOpen = { showNowPlaying = true },
-                        onTogglePlayPause = { vm.player.togglePlayPause() },
-                        onNext = { vm.player.skipNext() },
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                BottomGlassNav(currentRoute = currentRoute) { tab ->
-                    navController.navigate(tab.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true
-                        restoreState = true
+                        }
                     }
                 }
             }
         }
-    }
 
-    if (showNowPlaying && playback.hasTrack) {
-        val current = playback.currentTrack
-        NowPlayingSheet(
-            state = playback,
-            lyrics = lyrics,
-            isFavorite = current != null && current.id in prefs.favoriteIds,
-            onDismiss = { showNowPlaying = false },
-            onTogglePlayPause = { vm.player.togglePlayPause() },
-            onSeek = { vm.player.seekTo(it) },
-            onNext = { vm.player.skipNext() },
-            onPrev = { vm.player.skipPrev() },
-            onToggleShuffle = vm::toggleShuffle,
-            onCycleRepeat = vm::cycleRepeat,
-            onToggleFavorite = { current?.let { vm.toggleFavorite(it.id) } },
-            onPlayQueueItem = { vm.player.playQueueItem(it) },
-        )
+        // 窗口内全屏正在播放覆层：仅在打开或动画进行中时组合，关闭态不拦截底部任何触摸
+        if (playback.hasTrack && (isNowPlayingOpen || showNowPlayingOverlay)) {
+            val current = playback.currentTrack
+            NowPlayingSheet(
+                state = playback,
+                lyrics = lyrics,
+                isFavorite = current != null && current.id in prefs.favoriteIds,
+                progress = { nowPlayingProgress.value },
+                containerHeightPx = containerHeightPx,
+                onDragDelta = { dy ->
+                    val next = (nowPlayingProgress.value - dy / containerHeightPx).coerceIn(0f, 1f)
+                    scope.launch { nowPlayingProgress.snapTo(next) }
+                },
+                onDragEnd = { velocityY ->
+                    if (nowPlayingProgress.value < 0.78f || velocityY > 1100f) {
+                        closeNowPlaying()
+                    } else {
+                        openNowPlaying()
+                    }
+                },
+                onDragCancel = {
+                    if (isNowPlayingOpen) openNowPlaying() else closeNowPlaying()
+                },
+                onDismiss = { closeNowPlaying() },
+                onTogglePlayPause = { vm.player.togglePlayPause() },
+                onSeek = { vm.player.seekTo(it) },
+                onNext = { vm.player.skipNext() },
+                onPrev = { vm.player.skipPrev() },
+                onToggleShuffle = vm::toggleShuffle,
+                onCycleRepeat = vm::cycleRepeat,
+                onToggleFavorite = { current?.let { vm.toggleFavorite(it.id) } },
+                onPlayQueueItem = { vm.player.playQueueItem(it) },
+            )
+        }
     }
 }
 
