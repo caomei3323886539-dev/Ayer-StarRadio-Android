@@ -41,10 +41,21 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** 冷启动品牌页状态：保存在 ViewModel 中，旋转屏幕/配置变更不会重复播放启动页。 */
+    private val _showSplash = MutableStateFlow(true)
+    val showSplash: StateFlow<Boolean> = _showSplash.asStateFlow()
+
+    private val _prefsLoaded = MutableStateFlow(false)
+    val prefsLoaded: StateFlow<Boolean> = _prefsLoaded.asStateFlow()
+
     private var modesRestored = false
 
     init {
         player.connect()
+        viewModelScope.launch {
+            prefsRepo.preferences.first()
+            _prefsLoaded.value = true
+        }
         viewModelScope.launch { catalogRepo.loadCachedThenRefresh() }
         viewModelScope.launch {
             catalogRepo.state.collect { st ->
@@ -66,7 +77,9 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             player.state.collect { pb ->
                 val t = pb.currentTrack
-                if (t != null && _lyrics.value.trackId != t.id) loadLyrics(t)
+                if (t != null && (_lyrics.value.trackId != t.id || (t.hasLyrics && _lyrics.value.lines.isEmpty() && !_lyrics.value.loading))) {
+                    loadLyrics(t)
+                }
                 if (t == null && _lyrics.value.trackId != null) _lyrics.value = LyricsUiState()
             }
         }
@@ -91,6 +104,8 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun consumeMessage() { _message.value = null }
+
+    fun markSplashFinished() { _showSplash.value = false }
 
     fun play(track: Track, queue: List<Track>) = player.playTrack(track, queue)
 

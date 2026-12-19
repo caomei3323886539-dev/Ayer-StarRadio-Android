@@ -3,8 +3,13 @@ package com.ayer.starradio.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -507,64 +512,102 @@ fun LyricsPanel(
 @Composable
 private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long) -> Unit, translationColor: Color) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val current = LrcParser.currentIndex(lines, positionMs)
-    LaunchedEffect(current) {
-        if (current >= 0) {
-            val info = listState.layoutInfo
-            val item = info.visibleItemsInfo.firstOrNull { it.index == current }
-            val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2
-            if (item != null) {
-                listState.animateScrollBy((item.offset + item.size / 2 - viewportCenter).toFloat())
-            } else {
-                listState.animateScrollToItem(current)
+
+    // 区分“用户手指手动拖动”与“animateScrollToItem 自身引起的滚动”，避免自锁
+    var isUserDragging by remember { mutableStateOf(false) }
+    var pauseAutoScroll by remember { mutableStateOf(false) }
+    var hasInitialScrolled by remember(lines) { mutableStateOf(false) }
+    var resumeJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    resumeJob?.cancel()
+                    isUserDragging = true
+                    pauseAutoScroll = true
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    isUserDragging = false
+                    resumeJob?.cancel()
+                    resumeJob = scope.launch {
+                        delay(3_000L)
+                        pauseAutoScroll = false
+                    }
+                }
             }
         }
     }
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.14f to Color.Black,
-                        0.86f to Color.Black,
-                        1f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-        contentPadding = PaddingValues(vertical = 140.dp, horizontal = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        itemsIndexed(lines) { index, line ->
-            val active = index == current
-            val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.42f), label = "lyricColor")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onSeek(line.timeMs) },
-            ) {
-                if (line.text.isNotBlank()) {
-                    Text(
-                        line.text,
-                        color = color,
-                        fontSize = if (active) 25.sp else 20.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                        lineHeight = if (active) 32.sp else 27.sp,
+
+    // 打开歌词页时直接定位到当前演唱行；播放推进时自动平滑滚动到 36% 视觉甜点位
+    LaunchedEffect(current, lines, isUserDragging, pauseAutoScroll) {
+        if (current !in lines.indices) return@LaunchedEffect
+        if (!hasInitialScrolled) {
+            hasInitialScrolled = true
+            listState.scrollToItem(index = current, scrollOffset = 0)
+        } else if (!isUserDragging && !pauseAutoScroll) {
+            listState.animateScrollToItem(index = current, scrollOffset = 0)
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val topPad = maxHeight * 0.36f
+        val bottomPad = maxHeight * 0.45f
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.14f to Color.Black,
+                            0.86f to Color.Black,
+                            1f to Color.Transparent,
+                        ),
+                        blendMode = BlendMode.DstIn,
                     )
-                }
-                if (!line.translation.isNullOrBlank()) {
-                    Text(
-                        line.translation,
-                        color = if (active) translationColor else Color.White.copy(alpha = 0.30f),
-                        fontSize = if (active) 16.sp else 14.sp,
-                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                    )
+                },
+            contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 8.dp, end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            itemsIndexed(lines, key = { idx, line -> line.timeMs.toString() + "_" + idx }) { index, line ->
+                val active = index == current
+                val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.42f), label = "lyricColor")
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            resumeJob?.cancel()
+                            isUserDragging = false
+                            pauseAutoScroll = false
+                            onSeek(line.timeMs)
+                            scope.launch { listState.animateScrollToItem(index = index, scrollOffset = 0) }
+                        }
+                        .padding(vertical = 2.dp),
+                ) {
+                    if (line.text.isNotBlank()) {
+                        Text(
+                            line.text,
+                            color = color,
+                            fontSize = if (active) 25.sp else 20.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            lineHeight = if (active) 32.sp else 27.sp,
+                        )
+                    }
+                    if (!line.translation.isNullOrBlank()) {
+                        Text(
+                            line.translation,
+                            color = if (active) translationColor else Color.White.copy(alpha = 0.30f),
+                            fontSize = if (active) 16.sp else 14.sp,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        )
+                    }
                 }
             }
         }

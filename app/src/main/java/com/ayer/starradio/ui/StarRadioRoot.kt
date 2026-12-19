@@ -63,6 +63,7 @@ import androidx.navigation.compose.rememberNavController
 import com.ayer.starradio.ui.components.BlurredBackdropCache
 import com.ayer.starradio.ui.components.MiniPlayerBar
 import com.ayer.starradio.ui.components.NowPlayingSheet
+import com.ayer.starradio.ui.components.SplashOverlay
 import com.ayer.starradio.ui.screens.HomeScreen
 import com.ayer.starradio.ui.screens.LibraryScreen
 import com.ayer.starradio.ui.screens.SettingsScreen
@@ -80,20 +81,31 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
 @Composable
 fun StarRadioRoot(vm: StarRadioViewModel = viewModel()) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val showSplash by vm.showSplash.collectAsStateWithLifecycle()
+    val prefsLoaded by vm.prefsLoaded.collectAsStateWithLifecycle()
     var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     val nowPlayingProgress = remember { Animatable(if (isNowPlayingOpen) 1f else 0f) }
     val darkSystemBars by remember { derivedStateOf { nowPlayingProgress.value > 0.5f } }
 
     StarRadioTheme(
         skin = prefs.themeSkin,
-        forceDarkSystemBars = darkSystemBars,
+        forceDarkSystemBars = darkSystemBars || showSplash,
     ) {
-        StarRadioScaffold(
-            vm = vm,
-            isNowPlayingOpen = isNowPlayingOpen,
-            onNowPlayingOpenChange = { isNowPlayingOpen = it },
-            nowPlayingProgress = nowPlayingProgress,
-        )
+        Box(Modifier.fillMaxSize()) {
+            StarRadioScaffold(
+                vm = vm,
+                isNowPlayingOpen = isNowPlayingOpen,
+                onNowPlayingOpenChange = { isNowPlayingOpen = it },
+                nowPlayingProgress = nowPlayingProgress,
+            )
+            if (showSplash) {
+                SplashOverlay(
+                    themeSkin = prefs.themeSkin,
+                    prefsLoaded = prefsLoaded,
+                    onFinished = vm::markSplashFinished,
+                )
+            }
+        }
     }
 }
 
