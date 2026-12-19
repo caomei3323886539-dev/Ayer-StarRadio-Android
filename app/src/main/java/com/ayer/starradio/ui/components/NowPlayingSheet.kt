@@ -1,5 +1,7 @@
 package com.ayer.starradio.ui.components
 
+import android.graphics.drawable.ColorDrawable
+import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,13 +41,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,11 +57,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,15 +75,78 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.ayer.starradio.data.LrcParser
 import com.ayer.starradio.data.LyricLine
+import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.playback.PlaybackUiState
 import com.ayer.starradio.playback.RepeatMode
 import com.ayer.starradio.ui.LyricsUiState
 import com.ayer.starradio.ui.theme.StarTheme
-import com.ayer.starradio.ui.theme.liquidGlass
 import com.ayer.starradio.ui.theme.liquidGlassBackdrop
+
+/** 正在播放 / 歌词页专用的深色氛围配色：无论应用是浅色还是深色主题，这里始终保持深色高对比。 */
+private data class NowPlayingColors(
+    val scrimTop: Color,
+    val scrimMid: Color,
+    val scrimBottom: Color,
+    val base: Color,
+    val glow: Color,
+    val activeAccent: Color,
+    val activeTranslation: Color,
+    val playGlyph: Color,
+    val favorite: Color,
+)
+
+private val DefaultNowPlayingColors = NowPlayingColors(
+    scrimTop = Color(0xFF101E38).copy(alpha = 0.68f),
+    scrimMid = Color(0xFF0C172E).copy(alpha = 0.78f),
+    scrimBottom = Color(0xFF081124).copy(alpha = 0.88f),
+    base = Color(0xFF081124),
+    glow = Color(0xFF5AA9FF).copy(alpha = 0.16f),
+    activeAccent = Color(0xFF7CC4FF),
+    activeTranslation = Color(0xFFAAD4FF),
+    playGlyph = Color(0xFF0D1B36),
+    favorite = Color(0xFFFF6B81),
+)
+
+private val SletiaNowPlayingColors = NowPlayingColors(
+    scrimTop = Color(0xFF21153D).copy(alpha = 0.68f),
+    scrimMid = Color(0xFF180F30).copy(alpha = 0.78f),
+    scrimBottom = Color(0xFF100922).copy(alpha = 0.88f),
+    base = Color(0xFF100922),
+    glow = Color(0xFFB0A8F1).copy(alpha = 0.18f),
+    activeAccent = Color(0xFFCBB8FF),
+    activeTranslation = Color(0xFFD8C7FF),
+    playGlyph = Color(0xFF1D1238),
+    favorite = Color(0xFFFF5C7A),
+)
+
+private val InactiveControl = Color.White.copy(alpha = 0.72f)
+
+/** 让 Dialog 窗口真正铺满全屏（含状态栏/导航栏区域），并使用浅色（白色）状态栏图标。 */
+@Composable
+private fun FullScreenDarkDialogWindow() {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+    }
+}
 
 /** 全屏正在播放页（模态）。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +167,7 @@ fun NowPlayingSheet(
 ) {
     val track = state.currentTrack ?: return
     val palette = StarTheme.palette
+    val npc = if (palette.skin == ThemeSkin.SLETIA) SletiaNowPlayingColors else DefaultNowPlayingColors
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
 
@@ -103,8 +175,9 @@ fun NowPlayingSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(Modifier.fillMaxSize().background(palette.backgroundBottom)) {
-            // 氛围背景：放大的封面 + Liquid Glass 模糊/折射
+        FullScreenDarkDialogWindow()
+        Box(Modifier.fillMaxSize().background(npc.base)) {
+            // 氛围背景：放大的封面 + Liquid Glass 模糊/折射（保留每首歌封面的色调）
             if (!track.coverUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = track.coverUrl,
@@ -115,18 +188,17 @@ fun NowPlayingSheet(
                         .scale(1.4f)
                         .liquidGlassBackdrop(radius = 60.dp),
                 )
-            } else {
-                Box(Modifier.fillMaxSize().background(palette.backgroundBrush))
             }
+            // 深色高饱和渐变遮罩：即使封面很亮也不会过曝
             Box(
                 Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        listOf(
-                            palette.backgroundTop.copy(alpha = 0.55f),
-                            palette.backgroundMid.copy(alpha = 0.7f),
-                            palette.backgroundBottom.copy(alpha = 0.92f),
-                        ),
-                    ),
+                    Brush.verticalGradient(listOf(npc.scrimTop, npc.scrimMid, npc.scrimBottom)),
+                ),
+            )
+            // 顶部轻微环境光
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(0f to npc.glow, 0.45f to Color.Transparent),
                 ),
             )
 
@@ -142,17 +214,25 @@ fun NowPlayingSheet(
                         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "收起", tint = Color.White, modifier = Modifier.size(32.dp))
                     }
                     Text(
-                        "正在播放",
-                        color = Color.White.copy(alpha = 0.85f),
+                        if (showLyrics) "歌词" else "正在播放",
+                        color = Color.White.copy(alpha = 0.9f),
                         fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = { showLyrics = !showLyrics }) {
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .then(if (showLyrics) Modifier.background(npc.activeAccent.copy(alpha = 0.22f)) else Modifier)
+                            .clickable { showLyrics = !showLyrics },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(
                             Icons.Rounded.Lyrics,
-                            contentDescription = "歌词",
-                            tint = if (showLyrics) palette.accent else Color.White,
+                            contentDescription = if (showLyrics) "显示封面" else "歌词",
+                            tint = if (showLyrics) npc.activeAccent else Color.White,
                         )
                     }
                 }
@@ -166,6 +246,7 @@ fun NowPlayingSheet(
                             positionMs = state.positionMs,
                             hasLyrics = track.hasLyrics,
                             onSeek = onSeek,
+                            activeTranslation = npc.activeTranslation,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -174,8 +255,8 @@ fun NowPlayingSheet(
                             Modifier
                                 .fillMaxWidth(0.92f)
                                 .aspectRatio(1f)
-                                .shadow(28.dp, RoundedCornerShape(28.dp)),
-                            corner = 28.dp,
+                                .shadow(28.dp, RoundedCornerShape(24.dp)),
+                            corner = 24.dp,
                         )
                     }
                 }
@@ -187,72 +268,84 @@ fun NowPlayingSheet(
                         Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
-                            color = Color.White.copy(alpha = 0.72f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = Color.White.copy(alpha = 0.74f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     IconButton(onClick = onToggleFavorite) {
                         Icon(
                             if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = if (isFavorite) "取消收藏" else "收藏",
-                            tint = if (isFavorite) palette.highlight else Color.White,
+                            tint = if (isFavorite) npc.favorite else Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(28.dp),
                         )
                     }
                 }
 
+                Spacer(Modifier.height(10.dp))
+                AppleMusicSeekSection(state = state, onSeek = onSeek)
                 Spacer(Modifier.height(8.dp))
-                SeekBar(state = state, onSeek = onSeek)
-                Spacer(Modifier.height(6.dp))
 
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onToggleShuffle) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = "随机播放", tint = if (state.shuffleEnabled) palette.accent else Color.White.copy(alpha = 0.7f))
+                    ToggleControl(
+                        active = state.shuffleEnabled,
+                        activeColor = npc.activeAccent,
+                        onClick = onToggleShuffle,
+                    ) { tint ->
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "随机播放", tint = tint)
                     }
                     IconButton(onClick = onPrev) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = Color.White, modifier = Modifier.size(40.dp))
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = Color.White, modifier = Modifier.size(42.dp))
                     }
+                    // 纯白圆 + 深色图标：在深色氛围背景上对比最强，杜绝白底白图标
                     Box(
                         Modifier
                             .size(76.dp)
-                            .liquidGlass(CircleShape, strong = true)
+                            .shadow(14.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.95f))
                             .clickable(onClick = onTogglePlayPause),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (state.buffering) {
-                            CircularProgressIndicator(Modifier.size(34.dp), color = Color.White, strokeWidth = 3.dp)
+                            CircularProgressIndicator(Modifier.size(32.dp), color = npc.playGlyph, strokeWidth = 3.dp)
                         } else {
                             val showPause = state.playWhenReady
                             Icon(
                                 if (showPause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (showPause) "暂停" else "播放",
-                                tint = Color.White,
-                                modifier = Modifier.size(44.dp),
+                                tint = npc.playGlyph,
+                                modifier = Modifier.size(42.dp),
                             )
                         }
                     }
                     IconButton(onClick = onNext) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = "下一首", tint = Color.White, modifier = Modifier.size(40.dp))
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "下一首", tint = Color.White, modifier = Modifier.size(42.dp))
                     }
-                    IconButton(onClick = onCycleRepeat) {
+                    ToggleControl(
+                        active = state.repeatMode != RepeatMode.OFF,
+                        activeColor = npc.activeAccent,
+                        onClick = onCycleRepeat,
+                    ) { tint ->
                         Icon(
                             if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                             contentDescription = when (state.repeatMode) { RepeatMode.OFF -> "循环：关闭"; RepeatMode.ALL -> "循环：全部"; RepeatMode.ONE -> "循环：单曲" },
-                            tint = if (state.repeatMode != RepeatMode.OFF) palette.accent else Color.White.copy(alpha = 0.7f),
+                            tint = tint,
                         )
                     }
                 }
 
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "播放队列 · ${state.queue.size} 首",
-                    color = Color.White.copy(alpha = 0.75f),
+                    "播放队列 · " + state.queue.size + " 首",
+                    color = Color.White.copy(alpha = 0.8f),
                     fontSize = 13.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.10f))
                         .clickable { showQueue = true }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 )
@@ -294,55 +387,79 @@ fun NowPlayingSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+
 @Composable
-private fun SeekBar(state: PlaybackUiState, onSeek: (Long) -> Unit) {
+private fun ToggleControl(
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    content: @Composable (Color) -> Unit,
+) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .then(if (active) Modifier.background(activeColor.copy(alpha = 0.22f)) else Modifier)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content(if (active) activeColor else InactiveControl)
+    }
+}
+
+@Composable
+private fun AppleMusicSeekSection(state: PlaybackUiState, onSeek: (Long) -> Unit) {
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
-    val value = if (dragging) dragValue else state.progress
+    val shownProgress = if (dragging) dragValue else state.progress
+    val tabular = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
     Column(Modifier.fillMaxWidth()) {
-        Slider(
-            value = value.coerceIn(0f, 1f),
-            onValueChange = { dragging = true; dragValue = it },
-            onValueChangeFinished = {
-                if (state.durationMs > 0) onSeek((dragValue * state.durationMs).toLong())
+        AppleMusicProgressBar(
+            progress = shownProgress,
+            enabled = state.durationMs > 0,
+            onScrubStart = { dragging = true },
+            onScrub = { dragValue = it },
+            onScrubFinished = { f ->
+                if (state.durationMs > 0) onSeek((f * state.durationMs).toLong())
                 dragging = false
             },
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
+            onScrubCancel = { dragging = false },
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             val pos = if (dragging && state.durationMs > 0) (dragValue * state.durationMs).toLong() else state.positionMs
-            Text(formatTime(pos), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-            Text(if (state.durationMs > 0) formatTime(state.durationMs) else "--:--", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+            Text(formatTime(pos), color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, style = tabular)
+            Text(
+                if (state.durationMs > 0) formatTime(state.durationMs) else "--:--",
+                color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, style = tabular,
+            )
         }
     }
 }
 
+/** 歌词区：不再使用乳白卡片，直接浮在深色氛围背景上，上下边缘柔和渐隐。 */
 @Composable
 fun LyricsPanel(
     lyrics: LyricsUiState,
     positionMs: Long,
     hasLyrics: Boolean,
     onSeek: (Long) -> Unit,
+    activeTranslation: Color,
     modifier: Modifier = Modifier,
 ) {
-    val palette = StarTheme.palette
-    Box(modifier.liquidGlass(RoundedCornerShape(28.dp)), contentAlignment = Alignment.Center) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         when {
             lyrics.loading -> CircularProgressIndicator(color = Color.White)
-            !hasLyrics || lyrics.lines.isEmpty() -> Text("这首歌暂无同步歌词", color = Color.White.copy(alpha = 0.75f), fontSize = 15.sp)
-            else -> SyncedLyrics(lines = lyrics.lines, positionMs = positionMs, onSeek = onSeek, accent = palette.accent)
+            !hasLyrics || lyrics.lines.isEmpty() -> Text("这首歌暂无同步歌词", color = Color.White.copy(alpha = 0.75f), fontSize = 16.sp)
+            else -> SyncedLyrics(lines = lyrics.lines, positionMs = positionMs, onSeek = onSeek, translationColor = activeTranslation)
         }
     }
 }
 
 @Composable
-private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long) -> Unit, accent: Color) {
+private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long) -> Unit, translationColor: Color) {
     val listState = rememberLazyListState()
     val current = LrcParser.currentIndex(lines, positionMs)
     LaunchedEffect(current) {
@@ -359,13 +476,27 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
     }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 160.dp, horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.14f to Color.Black,
+                        0.86f to Color.Black,
+                        1f to Color.Transparent,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            },
+        contentPadding = PaddingValues(vertical = 140.dp, horizontal = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         itemsIndexed(lines) { index, line ->
             val active = index == current
-            val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.45f), label = "lyricColor")
+            val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.42f), label = "lyricColor")
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -376,15 +507,17 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
                     Text(
                         line.text,
                         color = color,
-                        fontSize = if (active) 23.sp else 19.sp,
+                        fontSize = if (active) 25.sp else 20.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                        lineHeight = if (active) 32.sp else 27.sp,
                     )
                 }
                 if (!line.translation.isNullOrBlank()) {
                     Text(
                         line.translation,
-                        color = if (active) accent else Color.White.copy(alpha = 0.35f),
+                        color = if (active) translationColor else Color.White.copy(alpha = 0.30f),
                         fontSize = if (active) 16.sp else 14.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                     )
                 }
             }

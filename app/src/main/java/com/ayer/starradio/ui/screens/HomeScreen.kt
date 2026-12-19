@@ -182,10 +182,11 @@ private fun HeroCard(track: Track, onPlay: () -> Unit) {
                 .align(Alignment.BottomEnd)
                 .padding(18.dp)
                 .size(52.dp)
-                .liquidGlass(CircleShape, strong = true),
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.94f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(32.dp))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = Color(0xFF0D1B36), modifier = Modifier.size(32.dp))
         }
     }
 }
