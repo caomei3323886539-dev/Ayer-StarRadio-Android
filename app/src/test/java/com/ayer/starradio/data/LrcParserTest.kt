@@ -81,4 +81,20 @@ class LrcParserTest {
         assertEquals(62_345L, lines[1].timeMs)
         assertEquals("Line B", lines[1].text)
     }
+
+    @Test
+    fun supportsOffsetMultiTimestampAndVisualLead() {
+        val raw = """
+            [offset:200]
+            [00:10.00][00:30.00]Chorus
+        """.trimIndent()
+        val lines = LrcParser.parse(raw)
+        assertEquals(2, lines.size)
+        assertEquals(9_800L, lines[0].timeMs)
+        assertEquals(29_800L, lines[1].timeMs)
+
+        // +250ms 视觉提前量：在 00:34.76 时即高亮 00:35.00 的句子
+        val star = LrcParser.parse(realSample)
+        assertEquals(2, LrcParser.currentIndex(star, 34_760L + 250L))
+    }
 }

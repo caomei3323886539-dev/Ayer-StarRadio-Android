@@ -1,6 +1,7 @@
 package com.ayer.starradio.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import kotlinx.coroutines.launch
@@ -513,7 +514,8 @@ fun LyricsPanel(
 private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long) -> Unit, translationColor: Color) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val current = LrcParser.currentIndex(lines, positionMs)
+    // +250ms 视觉提前量，抵消音频管线与高亮/滚动动画延迟，让歌词卡在开口节拍上
+    val current = LrcParser.currentIndex(lines, positionMs + 250L)
 
     // 区分“用户手指手动拖动”与“animateScrollToItem 自身引起的滚动”，避免自锁
     var isUserDragging by remember { mutableStateOf(false) }
@@ -541,9 +543,12 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
         }
     }
 
-    // 打开歌词页时直接定位到当前演唱行；播放推进时自动平滑滚动到 36% 视觉甜点位
+    // 打开歌词页时直接定位到当前演唱行；若处于前奏则标记已初始化，首句开唱时平滑滚入
     LaunchedEffect(current, lines, isUserDragging, pauseAutoScroll) {
-        if (current !in lines.indices) return@LaunchedEffect
+        if (current !in lines.indices) {
+            hasInitialScrolled = true
+            return@LaunchedEffect
+        }
         if (!hasInitialScrolled) {
             hasInitialScrolled = true
             listState.scrollToItem(index = current, scrollOffset = 0)
@@ -577,7 +582,7 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
         ) {
             itemsIndexed(lines, key = { idx, line -> line.timeMs.toString() + "_" + idx }) { index, line ->
                 val active = index == current
-                val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.42f), label = "lyricColor")
+                val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.42f), animationSpec = tween(120), label = "lyricColor")
                 Column(
                     Modifier
                         .fillMaxWidth()

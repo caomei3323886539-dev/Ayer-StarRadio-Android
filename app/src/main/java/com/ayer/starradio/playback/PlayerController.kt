@@ -191,7 +191,7 @@ class PlayerController(private val context: Context) {
             while (isActive) {
                 val c = controller
                 if (c != null && (c.isPlaying || c.playbackState == Player.STATE_BUFFERING)) syncPosition()
-                delay(if (c?.isPlaying == true) 150L else 600L)
+                delay(if (c?.isPlaying == true) 80L else 500L)
             }
         }
     }

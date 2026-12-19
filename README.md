@@ -4,7 +4,7 @@
 
 - applicationId / namespace：`com.ayer.starradio`
 - minSdk 26 · targetSdk 35 · compileSdk 35
-- 版本：`1.0.0-alpha6`（versionCode 6）
+- 版本：`1.0.0-alpha7`（versionCode 7）
 
 ## 功能（Phase 1）
 

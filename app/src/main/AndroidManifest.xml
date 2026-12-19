@@ -23,7 +23,7 @@
             android:enabled="true"
             android:exported="false"
             android:launchMode="singleTask"
-            android:theme="@style/Theme.StarRadio" />
+            android:theme="@style/Theme.StarRadio.Splash" />
 
         <!-- 常态应用图标：极简原版 Concept U（默认启用） -->
         <activity-alias
