@@ -130,7 +130,7 @@ class CatalogRepository(private val context: Context) {
 
     fun cacheSizeBytes(): Long {
         fun size(f: File): Long = if (f.isDirectory) f.listFiles()?.sumOf { size(it) } ?: 0L else if (f.exists()) f.length() else 0L
-        return size(cacheFile) + size(File(context.filesDir, LYRICS_DIR))
+        return runCatching { size(cacheFile) + size(File(context.filesDir, LYRICS_DIR)) }.getOrDefault(0L)
     }
 
     private fun httpGet(url: String): String {

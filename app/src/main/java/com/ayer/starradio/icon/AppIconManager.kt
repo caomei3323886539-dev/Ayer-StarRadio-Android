@@ -19,11 +19,11 @@ object AppIconManager {
     private const val ALIAS_DEFAULT = "com.ayer.starradio.MainActivityDefault"
     private const val ALIAS_SLETIA = "com.ayer.starradio.MainActivitySletia"
 
-    fun currentIconSkin(context: Context): ThemeSkin {
+    fun currentIconSkin(context: Context): ThemeSkin = runCatching {
         val pm = context.packageManager
         val sletiaState = pm.getComponentEnabledSetting(ComponentName(context.packageName, ALIAS_SLETIA))
-        return if (sletiaState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) ThemeSkin.SLETIA else ThemeSkin.DEFAULT
-    }
+        if (sletiaState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) ThemeSkin.SLETIA else ThemeSkin.DEFAULT
+    }.getOrDefault(ThemeSkin.DEFAULT)
 
     /** 返回是否执行成功（已是目标状态也视为成功）。 */
     fun applyIcon(context: Context, skin: ThemeSkin): Boolean = runCatching {

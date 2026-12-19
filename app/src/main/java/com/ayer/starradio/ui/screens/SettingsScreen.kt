@@ -30,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,7 +81,7 @@ fun SettingsScreen(
                     SkinPreviewCard(
                         title = "常态 · 星音蓝白",
                         subtitle = "Concept U 星轨电台标",
-                        iconRes = R.mipmap.ic_launcher,
+                        iconRes = R.drawable.icon_preview_default,
                         selected = prefs.themeSkin == ThemeSkin.DEFAULT,
                         onClick = { onSelectSkin(ThemeSkin.DEFAULT) },
                         modifier = Modifier.weight(1f),
@@ -90,7 +89,7 @@ fun SettingsScreen(
                     SkinPreviewCard(
                         title = "斯蕾缇娅主题皮肤",
                         subtitle = "Concept U+ 立绘主题色",
-                        iconRes = R.mipmap.ic_launcher_sletia,
+                        iconRes = R.drawable.icon_preview_sletia,
                         selected = prefs.themeSkin == ThemeSkin.SLETIA,
                         onClick = { onSelectSkin(ThemeSkin.SLETIA) },
                         modifier = Modifier.weight(1f),
@@ -113,8 +112,8 @@ fun SettingsScreen(
                     Text("单独设置桌面图标", color = palette.onBackgroundMuted, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        IconChoice("常态图标", R.mipmap.ic_launcher, prefs.launcherIconSkin == ThemeSkin.DEFAULT) { onSelectIcon(ThemeSkin.DEFAULT) }
-                        IconChoice("斯蕾缇娅图标", R.mipmap.ic_launcher_sletia, prefs.launcherIconSkin == ThemeSkin.SLETIA) { onSelectIcon(ThemeSkin.SLETIA) }
+                        IconChoice("常态图标", R.drawable.icon_preview_default, prefs.launcherIconSkin == ThemeSkin.DEFAULT) { onSelectIcon(ThemeSkin.DEFAULT) }
+                        IconChoice("斯蕾缇娅图标", R.drawable.icon_preview_sletia, prefs.launcherIconSkin == ThemeSkin.SLETIA) { onSelectIcon(ThemeSkin.SLETIA) }
                     }
                 }
             }
@@ -253,6 +252,3 @@ private fun IconChoice(label: String, iconRes: Int, selected: Boolean, onClick: 
         Text(label, color = if (selected) palette.accent else palette.onBackground, fontSize = 13.sp)
     }
 }
-
-@Suppress("unused")
-private val keepColorImport = Color.White

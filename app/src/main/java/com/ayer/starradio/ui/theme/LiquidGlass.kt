@@ -129,8 +129,11 @@ private fun Modifier.agslSheen(): Modifier = composed {
         paint.shader = shader
         onDrawWithContent {
             drawContent()
-            drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
+            // 个别 GPU/驱动若在绘制阶段抛错，直接跳过高光叠加，绝不让界面崩溃
+            runCatching {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
+                }
             }
         }
     }
