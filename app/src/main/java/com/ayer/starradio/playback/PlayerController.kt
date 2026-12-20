@@ -52,8 +52,11 @@ data class PlaybackUiState(
     val progress: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 }
 
-/** UI 侧播放控制器：通过 MediaController 连接 [StarRadioPlaybackService]。 */
-class PlayerController(private val context: Context) {
+/** UI 侧播放控制器：通过 MediaController 连接 [StarRadioPlaybackService]，自动优先命中本地离线缓存。 */
+class PlayerController(
+    private val context: Context,
+    private val uriResolver: (Track) -> String = { it.audioUrl },
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -114,7 +117,7 @@ class PlayerController(private val context: Context) {
 
     /** 曲库更新后刷新映射，并补全当前曲目信息。 */
     fun updateLibrary(tracks: List<Track>) {
-        library = tracks.associateBy { it.id }
+        library = library + tracks.associateBy { it.id }
         syncState()
     }
 
@@ -137,6 +140,21 @@ class PlayerController(private val context: Context) {
         c.setMediaItems(items, index, 0L)
         c.prepare()
         c.play()
+    }
+
+    /** 将单曲追加到当前播放队列（若队列为空则直接准备播放）。 */
+    fun enqueueTrack(track: Track): Boolean {
+        val c = controller ?: return false
+        library = library + (track.id to track)
+        for (i in 0 until c.mediaItemCount) {
+            if (c.getMediaItemAt(i).mediaId == track.id) return false
+        }
+        c.addMediaItem(track.toMediaItem())
+        if (c.mediaItemCount == 1) {
+            c.prepare()
+        }
+        syncState()
+        return true
     }
 
     fun playQueueItem(index: Int) {
@@ -191,26 +209,25 @@ class PlayerController(private val context: Context) {
             while (isActive) {
                 val c = controller
                 if (c != null && (c.isPlaying || c.playbackState == Player.STATE_BUFFERING)) syncPosition()
-                delay(if (c?.isPlaying == true) 80L else 500L)
+                delay(80L)
             }
         }
     }
 
     private fun syncPosition() {
         val c = controller ?: return
-        _state.value = _state.value.copy(
-            positionMs = c.currentPosition.coerceAtLeast(0L),
-            durationMs = c.duration.coerceAtLeast(0L),
-            bufferedMs = c.bufferedPosition.coerceAtLeast(0L),
-        )
+        val cur = _state.value
+        val pos = c.currentPosition.coerceAtLeast(0L)
+        val dur = c.duration.coerceAtLeast(0L)
+        val buf = c.bufferedPosition.coerceAtLeast(0L)
+        if (pos != cur.positionMs || dur != cur.durationMs || buf != cur.bufferedMs) {
+            _state.value = cur.copy(positionMs = pos, durationMs = dur, bufferedMs = buf)
+        }
     }
 
     private fun syncState() {
-        val c = controller ?: run {
-            _state.value = _state.value.copy(connected = false)
-            return
-        }
-        val queue = (0 until c.mediaItemCount).mapNotNull { i -> resolve(c.getMediaItemAt(i)) }
+        val c = controller ?: return
+        val queue = (0 until c.mediaItemCount).mapNotNull { resolve(c.getMediaItemAt(it)) }
         val current = c.currentMediaItem?.let { resolve(it) }
         _state.value = _state.value.copy(
             connected = true,
@@ -249,7 +266,7 @@ class PlayerController(private val context: Context) {
 
     private fun Track.toMediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(id)
-        .setUri(audioUrl)
+        .setUri(uriResolver(this))
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)

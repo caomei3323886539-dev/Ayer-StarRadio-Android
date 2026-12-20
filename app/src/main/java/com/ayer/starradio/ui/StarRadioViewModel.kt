@@ -4,11 +4,18 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ayer.starradio.StarRadioApplication
+import com.ayer.starradio.data.BackupCodec
+import com.ayer.starradio.data.CatalogRepository
 import com.ayer.starradio.data.CatalogState
+import com.ayer.starradio.data.LocalMusicScanner
 import com.ayer.starradio.data.LyricLine
+import com.ayer.starradio.data.OfflineAudioCacheManager
+import com.ayer.starradio.data.OfflineCacheState
+import com.ayer.starradio.data.PlayerVisualMode
 import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.data.Track
 import com.ayer.starradio.data.UserPreferences
+import com.ayer.starradio.data.UserPreferencesRepository
 import com.ayer.starradio.icon.AppIconManager
 import com.ayer.starradio.playback.PlaybackUiState
 import com.ayer.starradio.playback.PlayerController
@@ -24,51 +31,55 @@ import kotlinx.coroutines.launch
 class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private val appCtx = app as StarRadioApplication
-    private val catalogRepo = appCtx.catalogRepository
-    private val prefsRepo = appCtx.preferencesRepository
+    private val catalogRepo = CatalogRepository(app)
+    private val prefsRepo = UserPreferencesRepository(app)
+    val offlineCacheManager = OfflineAudioCacheManager(app)
+    val player = PlayerController(app, uriResolver = offlineCacheManager::resolvePlaybackUri)
 
-    val player = PlayerController(appCtx)
-
-    val catalogState: StateFlow<CatalogState> = catalogRepo.state
+    val catalog: StateFlow<CatalogState> = catalogRepo.state
     val playback: StateFlow<PlaybackUiState> = player.state
+    val offlineCache: StateFlow<OfflineCacheState> = offlineCacheManager.state
+    val prefs: StateFlow<UserPreferences> = prefsRepo.preferences.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = UserPreferences(),
+    )
 
-    val prefs: StateFlow<UserPreferences> = prefsRepo.preferences
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
+    private val _localTracks = MutableStateFlow<List<Track>>(emptyList())
+    val localTracks: StateFlow<List<Track>> = _localTracks.asStateFlow()
 
-    private val _lyrics = MutableStateFlow<LyricsUiState>(LyricsUiState())
+    private val _localScanning = MutableStateFlow(false)
+    val localScanning: StateFlow<Boolean> = _localScanning.asStateFlow()
+
+    private val _lyrics = MutableStateFlow(LyricsUiState())
     val lyrics: StateFlow<LyricsUiState> = _lyrics.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    /** 冷启动品牌页状态：保存在 ViewModel 中，旋转屏幕/配置变更不会重复播放启动页。 */
     private val _showSplash = MutableStateFlow(true)
     val showSplash: StateFlow<Boolean> = _showSplash.asStateFlow()
 
     private val _prefsLoaded = MutableStateFlow(false)
     val prefsLoaded: StateFlow<Boolean> = _prefsLoaded.asStateFlow()
 
-    private var modesRestored = false
-
     init {
         player.connect()
-        viewModelScope.launch {
-            prefsRepo.preferences.first()
-            _prefsLoaded.value = true
-        }
         viewModelScope.launch { catalogRepo.loadCachedThenRefresh() }
         viewModelScope.launch {
-            catalogRepo.state.collect { st ->
-                player.updateLibrary(st.tracks)
+            catalogRepo.state.collect { state ->
+                if (state.tracks.isNotEmpty()) player.updateLibrary(state.tracks + _localTracks.value)
             }
         }
         viewModelScope.launch {
-            player.state.collect { pb ->
-                if (!modesRestored && pb.connected) {
-                    modesRestored = true
-                    val p = prefsRepo.preferences.first()
-                    player.restoreModes(p.shuffleEnabled, RepeatMode.fromPref(p.repeatMode))
-                }
+            val initial = prefsRepo.preferences.first()
+            _prefsLoaded.value = true
+            player.restoreModes(initial.shuffleEnabled, RepeatMode.fromPref(initial.repeatMode))
+            appCtx.desiredLauncherIcon = if (initial.syncLauncherIcon) initial.themeSkin else initial.launcherIconSkin
+        }
+        viewModelScope.launch {
+            if (LocalMusicScanner.hasPermission(appCtx)) {
+                scanLocalMusic(silent = true)
             }
         }
         viewModelScope.launch {
@@ -105,27 +116,34 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun consumeMessage() { _message.value = null }
 
+    fun postMessage(text: String) { _message.value = text }
+
     fun markSplashFinished() { _showSplash.value = false }
 
     fun play(track: Track, queue: List<Track>) = player.playTrack(track, queue)
+
+    fun enqueue(track: Track) {
+        val added = player.enqueueTrack(track)
+        _message.value = if (added) "已加入播放队列：${track.title}" else "已在播放队列中"
+    }
 
     fun toggleFavorite(trackId: String) {
         viewModelScope.launch { prefsRepo.toggleFavorite(trackId) }
     }
 
-    /**
-     * 纯应用内响应式主题切换：仅更新 DataStore 状态，绝不调用 PackageManager 或 recreate()。
-     * 若开启了「同步更换桌面图标」，仅记录期望图标并在返回桌面（onStop）时延迟更新。
-     */
+    fun setPlayerVisualMode(mode: PlayerVisualMode) {
+        viewModelScope.launch { prefsRepo.setPlayerVisualMode(mode) }
+    }
+
     fun setThemeSkin(skin: ThemeSkin) {
         viewModelScope.launch {
+            val current = prefsRepo.preferences.first()
             prefsRepo.setThemeSkin(skin)
-            val p = prefsRepo.preferences.first()
-            if (p.syncLauncherIcon) {
+            if (current.syncLauncherIcon) {
                 appCtx.desiredLauncherIcon = skin
                 prefsRepo.setLauncherIconSkin(skin)
                 if (AppIconManager.hasPendingChange(appCtx, skin)) {
-                    _message.value = "已选择，返回桌面后图标将自动更新"
+                    _message.value = "主题已切换，返回桌面后图标将自动更新"
                 }
             }
         }
@@ -145,7 +163,6 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 单独设置桌面图标（仅在关闭“同步桌面图标”时使用），同样延迟到退到后台时生效。 */
     fun setLauncherIcon(skin: ThemeSkin) {
         viewModelScope.launch {
             appCtx.desiredLauncherIcon = skin
@@ -168,6 +185,102 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun cycleRepeat() {
         player.cycleRepeatMode()
         viewModelScope.launch { prefsRepo.setRepeatMode(player.state.value.repeatMode.toPref()) }
+    }
+
+    // ---- 自定义歌单 ----
+
+    fun createPlaylist(name: String, initialTrackId: String? = null) {
+        viewModelScope.launch {
+            val pl = prefsRepo.createPlaylist(name, initialTrackId)
+            _message.value = if (initialTrackId != null) "已创建歌单「${pl.name}」并加入歌曲" else "已创建歌单「${pl.name}」"
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        viewModelScope.launch {
+            prefsRepo.renamePlaylist(playlistId, newName)
+            _message.value = "已重命名为「${newName.trim()}」"
+        }
+    }
+
+    fun deletePlaylist(playlistId: String, name: String) {
+        viewModelScope.launch {
+            prefsRepo.deletePlaylist(playlistId)
+            _message.value = "已删除歌单「$name」"
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, playlistName: String, track: Track) {
+        viewModelScope.launch {
+            val added = prefsRepo.addTrackToPlaylist(playlistId, track.id)
+            _message.value = if (added) "已加入歌单「$playlistName」" else "该歌曲已在「$playlistName」中"
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch {
+            prefsRepo.removeTrackFromPlaylist(playlistId, trackId)
+            _message.value = "已从歌单移除"
+        }
+    }
+
+    // ---- JSON 备份导入 / 导出 ----
+
+    fun buildBackupJson(): String = BackupCodec.encode(prefs.value)
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            runCatching { BackupCodec.decode(rawJson) }
+                .onSuccess { parsed ->
+                    if (parsed.isEmpty) {
+                        _message.value = "未在文件中识别到收藏、最近播放或歌单数据"
+                    } else {
+                        val (favAdded, plMerged, recentAdded) = prefsRepo.mergeBackup(parsed)
+                        _message.value = "导入成功：新增收藏 $favAdded 首，合并歌单 $plMerged 个，补充最近播放 $recentAdded 条"
+                    }
+                }
+                .onFailure { e ->
+                    _message.value = "JSON 解析失败：${e.message ?: "格式无效"}"
+                }
+        }
+    }
+
+    // ---- 单曲离线缓存 ----
+
+    fun toggleOfflineCache(track: Track) {
+        if (LocalMusicScanner.isLocalTrack(track)) return
+        if (offlineCacheManager.isCached(track.id)) {
+            offlineCacheManager.delete(track.id)
+            _message.value = "已删除离线缓存：${track.title}"
+        } else {
+            _message.value = "开始离线缓存：${track.title}"
+            viewModelScope.launch {
+                offlineCacheManager.download(track)
+                    .onSuccess { _message.value = "离线缓存完成：${track.title}" }
+                    .onFailure { e -> _message.value = "缓存失败：${e.message ?: "网络异常"}" }
+            }
+        }
+    }
+
+    fun clearOfflineAudioCache() {
+        val count = offlineCacheManager.clearAll()
+        _message.value = if (count > 0) "已清理 $count 首离线音频缓存" else "当前没有离线音频缓存"
+    }
+
+    // ---- 本机音乐扫描 ----
+
+    fun scanLocalMusic(silent: Boolean = false) {
+        if (_localScanning.value) return
+        viewModelScope.launch {
+            _localScanning.value = true
+            val found = LocalMusicScanner.scan(appCtx)
+            _localTracks.value = found
+            player.updateLibrary(catalogRepo.state.value.tracks + found)
+            _localScanning.value = false
+            if (!silent) {
+                _message.value = if (found.isEmpty()) "未扫描到符合条件的本机音乐（≥ 5 秒）" else "已扫描到 ${found.size} 首本机音乐"
+            }
+        }
     }
 
     fun cacheSizeBytes(): Long = catalogRepo.cacheSizeBytes()

@@ -1,11 +1,11 @@
 package com.ayer.starradio.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,22 +15,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -46,20 +42,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.ayer.starradio.data.OfflineAudioCacheManager
+import com.ayer.starradio.data.Track
+import com.ayer.starradio.ui.components.AddToPlaylistSheet
 import com.ayer.starradio.ui.components.BlurredBackdropCache
 import com.ayer.starradio.ui.components.MiniPlayerBar
 import com.ayer.starradio.ui.components.NowPlayingSheet
@@ -67,8 +67,8 @@ import com.ayer.starradio.ui.components.SplashOverlay
 import com.ayer.starradio.ui.screens.HomeScreen
 import com.ayer.starradio.ui.screens.LibraryScreen
 import com.ayer.starradio.ui.screens.SettingsScreen
-import com.ayer.starradio.ui.theme.StarRadioTheme
 import com.ayer.starradio.ui.theme.StarTheme
+import com.ayer.starradio.ui.theme.StarRadioTheme
 import com.ayer.starradio.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
 
@@ -118,37 +118,21 @@ private fun StarRadioScaffold(
 ) {
     val palette = StarTheme.palette
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val catalog by vm.catalogState.collectAsStateWithLifecycle()
+    val catalog by vm.catalog.collectAsStateWithLifecycle()
+    val localTracks by vm.localTracks.collectAsStateWithLifecycle()
+    val localScanning by vm.localScanning.collectAsStateWithLifecycle()
     val playback by vm.playback.collectAsStateWithLifecycle()
+    val offlineCache by vm.offlineCache.collectAsStateWithLifecycle()
     val lyrics by vm.lyrics.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
 
-    val navController = rememberNavController()
-    val backStack by navController.currentBackStackEntryAsState()
+    val nav = rememberNavController()
+    val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Tab.HOME.route
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val openSpring = remember { spring<Float>(dampingRatio = 0.88f, stiffness = 380f) }
-    val closeSpring = remember { spring<Float>(dampingRatio = 0.92f, stiffness = 420f) }
-    // 当前曲目变化时提前预热模糊氛围背景，点开迷你播放器前就已在内存中
-    val prewarmContext = LocalContext.current
-    val currentCoverUrl = playback.currentTrack?.coverUrl
-    LaunchedEffect(currentCoverUrl) {
-        if (!currentCoverUrl.isNullOrBlank()) BlurredBackdropCache.get(prewarmContext, currentCoverUrl)
-    }
-
-    fun openNowPlaying() {
-        if (!playback.hasTrack) return
-        onNowPlayingOpenChange(true)
-        scope.launch { nowPlayingProgress.animateTo(1f, openSpring) }
-    }
-
-    fun closeNowPlaying() {
-        onNowPlayingOpenChange(false)
-        scope.launch { nowPlayingProgress.animateTo(0f, closeSpring) }
-    }
-
-    BackHandler(enabled = isNowPlayingOpen) { closeNowPlaying() }
+    val density = LocalDensity.current
+    var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
 
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
@@ -156,150 +140,197 @@ private fun StarRadioScaffold(
     LaunchedEffect(playback.error) {
         playback.error?.let { snackbar.showSnackbar(it); vm.player.clearError() }
     }
-    LaunchedEffect(playback.hasTrack) {
-        if (!playback.hasTrack && (isNowPlayingOpen || nowPlayingProgress.value > 0f)) {
-            onNowPlayingOpenChange(false)
-            nowPlayingProgress.animateTo(0f, closeSpring)
+
+    // 切歌时提前在后台预热 64×64 模糊背景与封面取色，点开播放页瞬间即可零延迟呈现
+    val preloadContext = LocalContext.current
+    val currentCoverUrl = playback.currentTrack?.coverUrl
+    LaunchedEffect(currentCoverUrl) {
+        if (!currentCoverUrl.isNullOrBlank()) {
+            BlurredBackdropCache.getBackdrop(preloadContext, currentCoverUrl)
         }
     }
 
-    val recentIds = remember(prefs.history) { prefs.history.map { it.trackId } }
-    val bottomSpace = if (playback.hasTrack) 150.dp else 84.dp
-    val showNowPlayingOverlay by remember { derivedStateOf { nowPlayingProgress.value > 0.001f } }
+    val openNowPlaying: () -> Unit = {
+        onNowPlayingOpenChange(true)
+        scope.launch {
+            nowPlayingProgress.animateTo(
+                1f,
+                spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
+    val closeNowPlaying: () -> Unit = {
+        scope.launch {
+            nowPlayingProgress.animateTo(
+                0f,
+                tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            )
+            onNowPlayingOpenChange(false)
+        }
+    }
 
-    val mainShape = remember { RoundedCornerShape(20.dp) }
+    val showNowPlayingSheet by remember {
+        derivedStateOf { playback.hasTrack && (isNowPlayingOpen || nowPlayingProgress.value > 0.002f) }
+    }
 
-    // 底层纯黑背景，配合主界面缩小时的圆角与景深（Apple Music / iOS 风格）
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+    BackHandler(enabled = isNowPlayingOpen) { closeNowPlaying() }
 
-        // 主界面层：随播放页展开平滑缩放 1f -> 0.94f、顶部圆角 0dp -> 22dp、叠加柔和暗罩 0 -> 0.38f
+    val bottomSpace = if (playback.hasTrack) 168.dp else 94.dp
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(listOf(palette.backgroundTop, palette.backgroundMid, palette.backgroundBottom)),
+            ),
+    ) {
+        val containerHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+
+        // 背景主体（随播放页展开轻柔缩入 0.94 + 暗化，纯 GPU graphicsLayer 变换）
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val p = nowPlayingProgress.value.coerceIn(0f, 1f)
+                    val p = nowPlayingProgress.value
                     val s = 1f - 0.06f * p
                     scaleX = s
                     scaleY = s
-                    shape = mainShape
-                    clip = p > 0.005f
-                }
-                .drawWithContent {
-                    drawContent()
-                    val p = nowPlayingProgress.value.coerceIn(0f, 1f)
-                    if (p > 0.001f) {
-                        drawRect(Color.Black.copy(alpha = 0.38f * p))
-                    }
                 },
         ) {
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { SnackbarHost(snackbar) },
-                modifier = Modifier.background(palette.backgroundBrush),
-            ) { inner ->
-                Box(Modifier.fillMaxSize().background(palette.backgroundBrush)) {
-                    val contentPadding = PaddingValues(
-                        top = inner.calculateTopPadding(),
-                        bottom = bottomSpace,
-                    )
-                    NavHost(
-                        navController = navController,
-                        startDestination = Tab.HOME.route,
-                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars),
-                    ) {
-                        composable(Tab.HOME.route) {
-                            HomeScreen(
-                                catalog = catalog,
-                                playback = playback,
-                                favorites = prefs.favoriteIds,
-                                recentIds = recentIds,
-                                contentPadding = contentPadding,
-                                onPlay = vm::play,
-                                onToggleFavorite = vm::toggleFavorite,
-                                onShuffleAll = {
-                                    val all = catalog.tracks
-                                    if (all.isNotEmpty()) {
-                                        if (!playback.shuffleEnabled) vm.toggleShuffle()
-                                        vm.play(all.random(), all)
-                                    }
-                                },
-                            )
-                        }
-                        composable(Tab.LIBRARY.route) {
-                            LibraryScreen(
-                                catalog = catalog,
-                                playback = playback,
-                                favorites = prefs.favoriteIds,
-                                recentIds = recentIds,
-                                contentPadding = contentPadding,
-                                onPlay = vm::play,
-                                onToggleFavorite = vm::toggleFavorite,
-                                onRefresh = vm::refresh,
-                            )
-                        }
-                        composable(Tab.SETTINGS.route) {
-                            val cacheBytes = remember(catalog.lastSyncMs, currentRoute) { vm.cacheSizeBytes() }
-                            SettingsScreen(
-                                prefs = prefs,
-                                catalog = catalog,
-                                contentPadding = contentPadding,
-                                cacheBytes = cacheBytes,
-                                onSelectSkin = vm::setThemeSkin,
-                                onSyncIconChange = vm::setSyncLauncherIcon,
-                                onSelectIcon = vm::setLauncherIcon,
-                                onRefresh = vm::refresh,
-                                onClearHistory = vm::clearHistory,
-                            )
-                        }
-                    }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            0f to palette.accent.copy(alpha = 0.14f),
+                            0.75f to Color.Transparent,
+                        ),
+                    ),
+            )
 
-                    Column(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(bottom = 8.dp),
-                    ) {
-                        AnimatedVisibility(
-                            visible = playback.hasTrack,
-                            enter = slideInVertically { it },
-                            exit = slideOutVertically { it },
-                        ) {
-                            MiniPlayerBar(
-                                state = playback,
-                                modifier = Modifier.graphicsLayer {
-                                    val p = nowPlayingProgress.value.coerceIn(0f, 1f)
-                                    val t = (p / 0.25f).coerceIn(0f, 1f)
-                                    alpha = 1f - t
-                                    translationY = t * 28.dp.toPx()
-                                },
-                                onOpen = { openNowPlaying() },
-                                onTogglePlayPause = { vm.player.togglePlayPause() },
-                                onNext = { vm.player.skipNext() },
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        BottomGlassNav(currentRoute = currentRoute) { tab ->
-                            navController.navigate(tab.route) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                NavHost(navController = nav, startDestination = Tab.HOME.route) {
+                    composable(Tab.HOME.route) {
+                        HomeScreen(
+                            catalog = catalog,
+                            localTracks = localTracks,
+                            playback = playback,
+                            favorites = prefs.favoriteIds,
+                            recentIds = prefs.history.map { it.trackId },
+                            offlineCache = offlineCache,
+                            contentPadding = PaddingValues(bottom = bottomSpace),
+                            onPlay = vm::play,
+                            onToggleFavorite = vm::toggleFavorite,
+                            onAddToPlaylist = { playlistTargetTrack = it },
+                            onToggleOfflineCache = vm::toggleOfflineCache,
+                            onAddToQueue = vm::enqueue,
+                            onShuffleAll = {
+                                val tracks = catalog.tracks.shuffled()
+                                if (tracks.isNotEmpty()) vm.play(tracks.first(), tracks)
+                            },
+                        )
+                    }
+                    composable(Tab.LIBRARY.route) {
+                        LibraryScreen(
+                            catalog = catalog,
+                            localTracks = localTracks,
+                            localScanning = localScanning,
+                            playback = playback,
+                            favorites = prefs.favoriteIds,
+                            recentIds = prefs.history.map { it.trackId },
+                            playlists = prefs.playlists,
+                            offlineCache = offlineCache,
+                            contentPadding = PaddingValues(bottom = bottomSpace),
+                            onPlay = vm::play,
+                            onToggleFavorite = vm::toggleFavorite,
+                            onAddToPlaylist = { playlistTargetTrack = it },
+                            onToggleOfflineCache = vm::toggleOfflineCache,
+                            onAddToQueue = vm::enqueue,
+                            onCreatePlaylist = { vm.createPlaylist(it) },
+                            onRenamePlaylist = vm::renamePlaylist,
+                            onDeletePlaylist = vm::deletePlaylist,
+                            onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
+                            onScanLocalMusic = { vm.scanLocalMusic() },
+                            onRefresh = vm::refresh,
+                        )
+                    }
+                    composable(Tab.SETTINGS.route) {
+                        SettingsScreen(
+                            prefs = prefs,
+                            catalog = catalog,
+                            offlineCache = offlineCache,
+                            contentPadding = PaddingValues(bottom = bottomSpace),
+                            cacheBytes = vm.cacheSizeBytes(),
+                            onSelectSkin = vm::setThemeSkin,
+                            onSyncIconChange = vm::setSyncLauncherIcon,
+                            onSelectIcon = vm::setLauncherIcon,
+                            onRefresh = vm::refresh,
+                            onClearHistory = vm::clearHistory,
+                            onClearOfflineAudioCache = vm::clearOfflineAudioCache,
+                            onBuildBackupJson = vm::buildBackupJson,
+                            onImportBackupJson = vm::importBackupJson,
+                            onShowMessage = vm::postMessage,
+                        )
+                    }
+                }
+            }
+
+            // 底部悬浮区：迷你播放条 + 液态玻璃底栏
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 8.dp)
+                    .graphicsLayer { alpha = (1f - nowPlayingProgress.value * 2.2f).coerceIn(0f, 1f) },
+            ) {
+                if (playback.hasTrack) {
+                    MiniPlayerBar(
+                        state = playback,
+                        onOpen = openNowPlaying,
+                        onTogglePlayPause = { vm.player.togglePlayPause() },
+                        onNext = { vm.player.skipNext() },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                BottomGlassNav(
+                    currentRoute = currentRoute,
+                    onSelect = { tab ->
+                        if (tab.route != currentRoute) {
+                            nav.navigate(tab.route) {
+                                popUpTo(Tab.HOME.route) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
                             }
                         }
-                    }
-                }
+                    },
+                )
             }
         }
 
-        // 窗口内全屏正在播放覆层：仅在打开或动画进行中时组合，关闭态不拦截底部任何触摸
-        if (playback.hasTrack && (isNowPlayingOpen || showNowPlayingOverlay)) {
+        // 背景压暗遮罩
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = nowPlayingProgress.value * 0.45f }
+                .background(Color.Black),
+        )
+
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = bottomSpace),
+        )
+
+        if (showNowPlayingSheet) {
             val current = playback.currentTrack
+            val key = current?.let { OfflineAudioCacheManager.safeTrackKey(it.id) }
             NowPlayingSheet(
                 state = playback,
                 lyrics = lyrics,
+                visualMode = prefs.playerVisualMode,
                 isFavorite = current != null && current.id in prefs.favoriteIds,
+                isOfflineCached = key != null && key in offlineCache.cachedIds,
+                isDownloading = key != null && key in offlineCache.downloadingIds,
                 progress = { nowPlayingProgress.value },
                 containerHeightPx = containerHeightPx,
                 onDragDelta = { dy ->
@@ -317,6 +348,7 @@ private fun StarRadioScaffold(
                     if (isNowPlayingOpen) openNowPlaying() else closeNowPlaying()
                 },
                 onDismiss = { closeNowPlaying() },
+                onSelectVisualMode = vm::setPlayerVisualMode,
                 onTogglePlayPause = { vm.player.togglePlayPause() },
                 onSeek = { vm.player.seekTo(it) },
                 onNext = { vm.player.skipNext() },
@@ -324,7 +356,19 @@ private fun StarRadioScaffold(
                 onToggleShuffle = vm::toggleShuffle,
                 onCycleRepeat = vm::cycleRepeat,
                 onToggleFavorite = { current?.let { vm.toggleFavorite(it.id) } },
+                onAddToPlaylist = { current?.let { playlistTargetTrack = it } },
+                onToggleOfflineCache = { current?.let { vm.toggleOfflineCache(it) } },
                 onPlayQueueItem = { vm.player.playQueueItem(it) },
+            )
+        }
+
+        playlistTargetTrack?.let { target ->
+            AddToPlaylistSheet(
+                track = target,
+                playlists = prefs.playlists,
+                onDismiss = { playlistTargetTrack = null },
+                onSelectPlaylist = { pl -> vm.addTrackToPlaylist(pl.id, pl.name, target) },
+                onCreateAndAdd = { newName -> vm.createPlaylist(newName, initialTrackId = target.id) },
             )
         }
     }
@@ -350,14 +394,15 @@ private fun BottomGlassNav(currentRoute: String, onSelect: (Tab) -> Unit) {
                     .clickable { onSelect(tab) }
                     .padding(horizontal = 18.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Icon(
-                    tab.icon,
-                    contentDescription = tab.label,
-                    tint = if (selected) palette.accent else palette.onBackgroundMuted,
-                    modifier = Modifier.size(24.dp),
+                Icon(tab.icon, contentDescription = tab.label, tint = if (selected) palette.accent else palette.onBackgroundMuted)
+                Text(
+                    tab.label,
+                    color = if (selected) palette.accent else palette.onBackgroundMuted,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 )
-                Text(tab.label, color = if (selected) palette.accent else palette.onBackgroundMuted, fontSize = 11.sp)
             }
         }
     }
