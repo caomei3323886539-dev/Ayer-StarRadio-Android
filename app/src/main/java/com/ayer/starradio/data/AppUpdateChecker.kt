@@ -1,5 +1,6 @@
 package com.ayer.starradio.data
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -20,6 +21,8 @@ data class ReleaseInfo(
     val htmlUrl: String,
     /** 直链 .apk 资源地址（若有） */
     val apkUrl: String?,
+    /** GitHub asset digest 中的 SHA-256（若有） */
+    val apkSha256: String? = null,
 ) {
     /** 下载按钮目标：优先直链 APK，回退 Release 页面。 */
     val downloadUrl: String get() = apkUrl ?: htmlUrl
@@ -33,23 +36,33 @@ sealed interface UpdateCheckResult {
 
 /**
  * App 内检查更新：拉取 GitHub Releases latest 并与当前版本做语义化比较。
+ * 国内网络优先走 HTTPS 镜像，6 秒连接超时后快速切换，最后回退官方地址。
  * 所有网络/解析异常都被捕获并返回 [UpdateCheckResult.Failed]，调用方决定是否静默。
  */
 class AppUpdateChecker(
     private val currentVersion: String,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = defaultClient(),
     private val latestUrl: String = LATEST_RELEASE_URL,
+    private val context: Context? = null,
 ) {
     companion object {
         const val LATEST_RELEASE_URL =
             "https://api.github.com/repos/caomei3323886539-dev/Ayer-StarRadio-Android/releases/latest"
+        const val LATEST_RELEASE_PAGE_URL =
+            "https://github.com/caomei3323886539-dev/Ayer-StarRadio-Android/releases/latest"
         const val RELEASES_PAGE_URL =
             "https://github.com/caomei3323886539-dev/Ayer-StarRadio-Android/releases"
+        const val MIRROR_CONNECT_TIMEOUT_SECONDS = 6L
 
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(MIRROR_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
 
         /** 解析 GitHub Release JSON；草稿版本视为无效。 */
         fun parseRelease(raw: String): ReleaseInfo? = runCatching {
@@ -58,22 +71,55 @@ class AppUpdateChecker(
             val tag = (obj["tag_name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: return null
-            val apk = (obj["assets"] as? JsonArray).orEmpty()
+            val apkAsset = (obj["assets"] as? JsonArray).orEmpty()
                 .mapNotNull { it as? JsonObject }
                 .firstOrNull { asset ->
                     val n = (asset["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     n.endsWith(".apk", ignoreCase = true)
                 }
+            val apk = apkAsset
                 ?.let { (it["browser_download_url"] as? JsonPrimitive)?.contentOrNull }
                 ?.takeIf { it.startsWith("https://") }
+            val sha = ApkUpdateVerifier.normalizeSha256(
+                (apkAsset?.get("digest") as? JsonPrimitive)?.contentOrNull,
+            )
             ReleaseInfo(
                 tagName = tag,
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: tag,
                 body = (obj["body"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 htmlUrl = (obj["html_url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: RELEASES_PAGE_URL,
                 apkUrl = apk,
+                apkSha256 = sha,
             )
         }.getOrNull()
+
+        /**
+         * 镜像友好的 latest 页面回退：从跳转后的 tag 页或 HTML 中提取版本与 APK 直链。
+         */
+        fun parseReleasePage(html: String, resolvedUrl: String? = null): ReleaseInfo? {
+            val tagFromUrl = resolvedUrl
+                ?.substringAfter("/releases/tag/", missingDelimiterValue = "")
+                ?.substringBefore('?')
+                ?.substringBefore('#')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.contains('/') }
+            val tagFromHtml = TAG_IN_HTML.find(html)?.groupValues?.getOrNull(1)
+            val tag = tagFromUrl ?: tagFromHtml ?: return null
+            val apk = APK_IN_HTML.findAll(html)
+                .map { it.value.replace("&amp;", "&") }
+                .firstOrNull { it.startsWith("https://") && it.endsWith(".apk", ignoreCase = true) }
+                ?: APK_PATH_IN_HTML.find(html)?.groupValues?.getOrNull(1)?.let { path ->
+                    "https://github.com$path"
+                }
+            val htmlUrl = "https://github.com/caomei3323886539-dev/Ayer-StarRadio-Android/releases/tag/$tag"
+            return ReleaseInfo(
+                tagName = tag,
+                name = tag,
+                body = "",
+                htmlUrl = htmlUrl,
+                apkUrl = apk?.takeIf { it.startsWith("https://") },
+            )
+        }
 
         fun evaluate(currentVersion: String, release: ReleaseInfo): UpdateCheckResult =
             if (SemVer.isNewer(release.tagName, currentVersion)) {
@@ -81,23 +127,75 @@ class AppUpdateChecker(
             } else {
                 UpdateCheckResult.UpToDate(release)
             }
+
+        private val TAG_IN_HTML = Regex("""/releases/tag/([A-Za-z0-9._+-]+)""")
+        private val APK_IN_HTML = Regex("""https://github\.com/[^"'\\\s]+/releases/download/[^"'\\\s]+\.apk""", RegexOption.IGNORE_CASE)
+        private val APK_PATH_IN_HTML = Regex("""(/[^"'\\\s]+/releases/download/[^"'\\\s]+\.apk)""", RegexOption.IGNORE_CASE)
     }
 
     suspend fun check(): UpdateCheckResult = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url(latestUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Ayer-StarRadio-Android")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.code == 404) return@use UpdateCheckResult.Failed("暂无已发布版本")
-                if (!resp.isSuccessful) return@use UpdateCheckResult.Failed("服务器响应 " + resp.code)
-                val body = resp.body?.string().orEmpty()
-                val release = parseRelease(body) ?: return@use UpdateCheckResult.Failed("版本信息解析失败")
-                evaluate(currentVersion, release)
+        val ctx = context
+        if (ctx != null && !NetworkAvailability.hasInternet(ctx)) {
+            return@withContext UpdateCheckResult.Failed("当前无可用网络")
+        }
+        var lastFailure = "网络异常"
+        var sawOfficialNotFound = false
+        for (url in ChinaGithubMirrors.candidates(latestUrl)) {
+            when (val fetched = fetchJson(url)) {
+                is FetchOutcome.Ok -> {
+                    val release = parseRelease(fetched.body)
+                    if (release != null) return@withContext evaluate(currentVersion, release)
+                    lastFailure = "版本信息解析失败"
+                }
+                is FetchOutcome.NotFound -> {
+                    if (url == latestUrl) sawOfficialNotFound = true
+                    lastFailure = "暂无已发布版本"
+                }
+                is FetchOutcome.HttpError -> lastFailure = "服务器响应 " + fetched.code
+                is FetchOutcome.NetworkError -> lastFailure = fetched.reason
             }
-        }.getOrElse { UpdateCheckResult.Failed(it.message ?: "网络异常") }
+        }
+        for (url in ChinaGithubMirrors.candidates(LATEST_RELEASE_PAGE_URL)) {
+            when (val fetched = fetchPage(url)) {
+                is FetchOutcome.Ok -> {
+                    val release = parseReleasePage(fetched.body, fetched.resolvedUrl)
+                    if (release != null) return@withContext evaluate(currentVersion, release)
+                    lastFailure = "版本信息解析失败"
+                }
+                is FetchOutcome.NotFound -> lastFailure = "暂无已发布版本"
+                is FetchOutcome.HttpError -> lastFailure = "服务器响应 " + fetched.code
+                is FetchOutcome.NetworkError -> lastFailure = fetched.reason
+            }
+        }
+        if (sawOfficialNotFound) UpdateCheckResult.Failed("暂无已发布版本")
+        else UpdateCheckResult.Failed(lastFailure)
+    }
+
+    private fun fetchJson(url: String): FetchOutcome = fetch(url, accept = "application/vnd.github+json")
+
+    private fun fetchPage(url: String): FetchOutcome = fetch(url, accept = "text/html,application/xhtml+xml")
+
+    private fun fetch(url: String, accept: String): FetchOutcome = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", accept)
+            .header("User-Agent", "Ayer-StarRadio-Android")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val resolved = resp.request.url.toString()
+            when {
+                resp.code == 404 -> FetchOutcome.NotFound
+                !resp.isSuccessful -> FetchOutcome.HttpError(resp.code)
+                else -> FetchOutcome.Ok(resp.body?.string().orEmpty(), resolved)
+            }
+        }
+    }.getOrElse { FetchOutcome.NetworkError(it.message ?: "网络异常") }
+
+    private sealed interface FetchOutcome {
+        data class Ok(val body: String, val resolvedUrl: String) : FetchOutcome
+        data object NotFound : FetchOutcome
+        data class HttpError(val code: Int) : FetchOutcome
+        data class NetworkError(val reason: String) : FetchOutcome
     }
 }
 

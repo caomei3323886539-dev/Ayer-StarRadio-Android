@@ -129,6 +129,8 @@ private fun StarRadioScaffold(
     val sleepNow by vm.sleepNowMs.collectAsStateWithLifecycle()
     val updateDialog by vm.updateDialog.collectAsStateWithLifecycle()
     val updateChecking by vm.updateChecking.collectAsStateWithLifecycle()
+    val updateDownloading by vm.updateDownloading.collectAsStateWithLifecycle()
+    val updateDownloadProgress by vm.updateDownloadProgress.collectAsStateWithLifecycle()
     val durations by vm.durations.collectAsStateWithLifecycle()
     val playlistCacheProgress by vm.playlistCacheProgress.collectAsStateWithLifecycle()
 
@@ -425,6 +427,9 @@ private fun StarRadioScaffold(
         com.ayer.starradio.ui.components.UpdateAvailableDialog(
             release = release,
             currentVersion = com.ayer.starradio.BuildConfig.VERSION_NAME,
+            downloading = updateDownloading,
+            downloadProgress = updateDownloadProgress,
+            onDownload = vm::downloadAndInstallUpdate,
             onDismiss = vm::dismissUpdateDialog,
         )
     }

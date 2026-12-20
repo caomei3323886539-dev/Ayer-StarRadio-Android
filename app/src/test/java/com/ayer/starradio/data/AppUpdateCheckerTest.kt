@@ -62,6 +62,34 @@ class AppUpdateCheckerTest {
     }
 
     @Test
+    fun parsesSha256DigestWhenPresent() {
+        val raw = """
+            {"tag_name":"v1.3.0","html_url":"https://github.com/x/y/releases/tag/v1.3.0",
+             "assets":[{"name":"a.apk","browser_download_url":"https://github.com/x/y/releases/download/v1.3.0/a.apk",
+                        "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}
+        """.trimIndent()
+        val release = AppUpdateChecker.parseRelease(raw)!!
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", release.apkSha256)
+    }
+
+    @Test
+    fun parsesLatestReleasePageFallback() {
+        val html = """
+            <a href="/caomei3323886539-dev/Ayer-StarRadio-Android/releases/tag/v1.3.0">v1.3.0</a>
+            <a href="https://github.com/caomei3323886539-dev/Ayer-StarRadio-Android/releases/download/v1.3.0/app.apk">apk</a>
+        """.trimIndent()
+        val release = AppUpdateChecker.parseReleasePage(
+            html,
+            "https://github.com/caomei3323886539-dev/Ayer-StarRadio-Android/releases/tag/v1.3.0",
+        )!!
+        assertEquals("v1.3.0", release.tagName)
+        assertEquals(
+            "https://github.com/caomei3323886539-dev/Ayer-StarRadio-Android/releases/download/v1.3.0/app.apk",
+            release.apkUrl,
+        )
+    }
+
+    @Test
     fun fallsBackToHtmlUrlWithoutApkAndRejectsDraft() {
         val noApk = """{"tag_name":"v1.3.0","html_url":"https://github.com/x/y/releases/tag/v1.3.0","assets":[]}"""
         assertEquals("https://github.com/x/y/releases/tag/v1.3.0", AppUpdateChecker.parseRelease(noApk)!!.downloadUrl)

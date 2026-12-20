@@ -36,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -212,12 +213,15 @@ fun ChoicePill(text: String, selected: Boolean, modifier: Modifier = Modifier, o
 fun UpdateAvailableDialog(
     release: ReleaseInfo,
     currentVersion: String,
+    downloading: Boolean = false,
+    downloadProgress: Float = 0f,
+    onDownload: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val palette = StarTheme.palette
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!downloading) onDismiss() },
         title = { Text("发现新版本 " + release.tagName, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
@@ -229,23 +233,46 @@ fun UpdateAvailableDialog(
                     release.body.ifBlank { "本次发布未填写更新日志，可前往 Release 页面查看详情。" },
                     fontSize = 13.sp,
                 )
+                if (downloading) {
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = palette.accent,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "正在下载并校验安装包… " + (downloadProgress * 100).toInt() + "%",
+                        color = palette.onBackgroundMuted,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-                onDismiss()
-            }) {
+            TextButton(
+                enabled = !downloading,
+                onClick = {
+                    if (!release.apkUrl.isNullOrBlank()) {
+                        onDownload()
+                    } else {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                        onDismiss()
+                    }
+                },
+            ) {
                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("前往下载 APK", fontWeight = FontWeight.SemiBold)
+                Text(if (downloading) "正在下载…" else "前往下载 APK", fontWeight = FontWeight.SemiBold)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("稍后再说") } },
+        dismissButton = {
+            TextButton(enabled = !downloading, onClick = onDismiss) { Text("稍后再说") }
+        },
     )
 }
 
