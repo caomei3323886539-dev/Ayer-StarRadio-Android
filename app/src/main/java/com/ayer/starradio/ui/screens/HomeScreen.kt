@@ -64,6 +64,8 @@ fun HomeScreen(
     onToggleOfflineCache: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onShuffleAll: () -> Unit,
+    newTrackIds: Set<String> = emptySet(),
+    onOpenNewTracks: () -> Unit = {},
 ) {
     val palette = StarTheme.palette
     val tracks = catalog.tracks
@@ -106,6 +108,13 @@ fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+
+        if (newTrackIds.isNotEmpty()) {
+            item {
+                com.ayer.starradio.ui.components.NewTracksNoticePill(count = newTrackIds.size, onClick = onOpenNewTracks)
+                Spacer(Modifier.height(8.dp))
+            }
         }
 
         if (hero != null) {

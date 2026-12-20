@@ -74,11 +74,25 @@ class PlayerController(
     val playEvents: SharedFlow<String> = _playEvents.asSharedFlow()
 
     private var pendingRestore: Pair<Boolean, RepeatMode>? = null
+    private var pendingSpeed: Float? = null
+
+    /** 曲目自然播放结束（自动切歌 / 单曲循环重播 / 队列播完）时回调，用于「播完当前歌曲后停止」 */
+    var onNaturalTrackEnd: (() -> Unit)? = null
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = syncState()
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             mediaItem?.mediaId?.let { _playEvents.tryEmit(it) }
+        }
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) onNaturalTrackEnd?.invoke()
+        }
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) onNaturalTrackEnd?.invoke()
         }
         override fun onPlayerError(error: PlaybackException) {
             _state.value = _state.value.copy(error = "播放失败：${error.errorCodeName}")
@@ -98,6 +112,10 @@ class PlayerController(
                     c.shuffleModeEnabled = shuffle
                     c.repeatMode = repeat.toPlayer()
                     pendingRestore = null
+                }
+                pendingSpeed?.let { sp ->
+                    runCatching { c.setPlaybackSpeed(sp) }
+                    pendingSpeed = null
                 }
                 syncState()
                 startTicker()
@@ -199,6 +217,37 @@ class PlayerController(
     fun cycleRepeatMode() {
         val c = controller ?: return
         c.repeatMode = c.repeatMode.toRepeat().next().toPlayer()
+    }
+
+    /** 设置播放倍速（Media3 会同步调整音调保持，位置时钟按倍速推进，歌词仍与 currentPosition 对齐）。 */
+    fun setPlaybackSpeed(speed: Float) {
+        val c = controller
+        if (c == null) {
+            pendingSpeed = speed
+            return
+        }
+        runCatching { c.setPlaybackSpeed(speed) }
+    }
+
+    /** 当前是否正在播放或准备播放 */
+    fun isActivePlayback(): Boolean = controller?.playWhenReady == true
+
+    /** 平滑暂停：先在约 600ms 内把音量渐弱，再暂停并恢复音量。 */
+    fun fadeOutAndPause(durationMs: Long = 600L) {
+        val c = controller ?: return
+        scope.launch {
+            val steps = 12
+            val original = runCatching { c.volume }.getOrDefault(1f)
+            try {
+                for (i in steps - 1 downTo 0) {
+                    c.volume = original * i / steps
+                    delay(durationMs / steps)
+                }
+                c.pause()
+            } finally {
+                c.volume = original
+            }
+        }
     }
 
     fun clearError() { _state.value = _state.value.copy(error = null) }

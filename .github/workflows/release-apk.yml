@@ -27,6 +27,30 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      # 可选：正式 Release 签名。仅当仓库配置了全部 4 个 Secret 时解码 keystore 并导出签名环境变量；
+      # 未配置时跳过，Gradle 自动回退到 debug 签名，构建不会失败。
+      - name: Prepare formal release signing (optional)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_BASE64" && -n "$SECRET_KEYSTORE_PASSWORD" && -n "$SECRET_KEY_ALIAS" && -n "$SECRET_KEY_PASSWORD" ]]; then
+            KS_FILE="$RUNNER_TEMP/release-formal.keystore"
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            {
+              echo "KEYSTORE_PATH=$KS_FILE"
+              echo "KEYSTORE_PASSWORD=$SECRET_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$SECRET_KEY_ALIAS"
+              echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Formal release signing enabled."
+          else
+            echo "Formal signing secrets not fully configured; falling back to debug signing."
+          fi
+
       - name: Run unit tests & build release APK
         run: gradle testDebugUnitTest assembleRelease --stacktrace
 

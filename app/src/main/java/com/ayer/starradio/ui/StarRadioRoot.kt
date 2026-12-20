@@ -125,6 +125,12 @@ private fun StarRadioScaffold(
     val offlineCache by vm.offlineCache.collectAsStateWithLifecycle()
     val lyrics by vm.lyrics.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val sleepTimer by vm.sleepTimer.collectAsStateWithLifecycle()
+    val sleepNow by vm.sleepNowMs.collectAsStateWithLifecycle()
+    val updateDialog by vm.updateDialog.collectAsStateWithLifecycle()
+    val updateChecking by vm.updateChecking.collectAsStateWithLifecycle()
+    val durations by vm.durations.collectAsStateWithLifecycle()
+    val playlistCacheProgress by vm.playlistCacheProgress.collectAsStateWithLifecycle()
 
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
@@ -133,6 +139,15 @@ private fun StarRadioScaffold(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
+
+    LaunchedEffect(playback.currentTrack?.id, playback.durationMs) {
+        vm.noteDuration(playback.currentTrack?.id, playback.durationMs)
+    }
+    LaunchedEffect(prefs.librarySortOrder) {
+        if (prefs.librarySortOrder == com.ayer.starradio.data.LibrarySortOrder.DURATION) {
+            vm.setLibrarySortOrder(com.ayer.starradio.data.LibrarySortOrder.DURATION)
+        }
+    }
 
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
@@ -224,6 +239,15 @@ private fun StarRadioScaffold(
                             onAddToPlaylist = { playlistTargetTrack = it },
                             onToggleOfflineCache = vm::toggleOfflineCache,
                             onAddToQueue = vm::enqueue,
+                            newTrackIds = prefs.pendingNewTrackIds,
+                            onOpenNewTracks = {
+                                vm.dismissNewTracksNotice()
+                                nav.navigate(Tab.LIBRARY.route) {
+                                    popUpTo(Tab.HOME.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
                             onShuffleAll = {
                                 val tracks = catalog.tracks.shuffled()
                                 if (tracks.isNotEmpty()) vm.play(tracks.first(), tracks)
@@ -252,6 +276,14 @@ private fun StarRadioScaffold(
                             onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
                             onScanLocalMusic = { vm.scanLocalMusic() },
                             onRefresh = vm::refresh,
+                            sortOrder = prefs.librarySortOrder,
+                            onSelectSortOrder = vm::setLibrarySortOrder,
+                            durations = durations,
+                            newTrackIds = prefs.pendingNewTrackIds,
+                            onDismissNewTracks = vm::dismissNewTracksNotice,
+                            playlistCacheProgress = playlistCacheProgress,
+                            onCachePlaylistOffline = vm::cachePlaylistOffline,
+                            onCancelPlaylistCache = vm::cancelPlaylistCache,
                         )
                     }
                     composable(Tab.SETTINGS.route) {
@@ -270,6 +302,12 @@ private fun StarRadioScaffold(
                             onBuildBackupJson = vm::buildBackupJson,
                             onImportBackupJson = vm::importBackupJson,
                             onShowMessage = vm::postMessage,
+                            sleepTimer = sleepTimer,
+                            sleepNowMs = sleepNow,
+                            onSetSleepTimer = vm::setSleepTimer,
+                            updateChecking = updateChecking,
+                            onCheckUpdates = vm::checkForUpdates,
+                            onSetLyricFontSize = vm::setLyricFontSize,
                         )
                     }
                 }
@@ -359,6 +397,16 @@ private fun StarRadioScaffold(
                 onAddToPlaylist = { current?.let { playlistTargetTrack = it } },
                 onToggleOfflineCache = { current?.let { vm.toggleOfflineCache(it) } },
                 onPlayQueueItem = { vm.player.playQueueItem(it) },
+                sleepTimer = sleepTimer,
+                sleepNowMs = sleepNow,
+                playbackSpeed = prefs.playbackSpeed,
+                audioPreset = prefs.audioPreset,
+                lyricFontSize = prefs.lyricFontSize,
+                onSetSleepTimer = vm::setSleepTimer,
+                onSetPlaybackSpeed = vm::setPlaybackSpeed,
+                onSetAudioPreset = vm::setAudioPreset,
+                onCycleLyricFontSize = { vm.setLyricFontSize(prefs.lyricFontSize.next()) },
+                onShowMessage = vm::postMessage,
             )
         }
 
@@ -371,6 +419,14 @@ private fun StarRadioScaffold(
                 onCreateAndAdd = { newName -> vm.createPlaylist(newName, initialTrackId = target.id) },
             )
         }
+    }
+
+    updateDialog?.let { release ->
+        com.ayer.starradio.ui.components.UpdateAvailableDialog(
+            release = release,
+            currentVersion = com.ayer.starradio.BuildConfig.VERSION_NAME,
+            onDismiss = vm::dismissUpdateDialog,
+        )
     }
 }
 

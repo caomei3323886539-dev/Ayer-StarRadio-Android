@@ -1,3 +1,13 @@
+// 正式签名条件：四个环境变量全部存在且非空，并且 keystore 文件存在且可读
+val hasFormalReleaseSigning: Boolean = run {
+    val path = System.getenv("KEYSTORE_PATH")
+    val storePass = System.getenv("KEYSTORE_PASSWORD")
+    val alias = System.getenv("KEY_ALIAS")
+    val keyPass = System.getenv("KEY_PASSWORD")
+    !path.isNullOrBlank() && !storePass.isNullOrBlank() && !alias.isNullOrBlank() && !keyPass.isNullOrBlank() &&
+        file(path).let { it.isFile && it.canRead() }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -13,17 +23,35 @@ android {
         applicationId = "com.ayer.starradio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.1.0-beta1"
+        versionCode = 11
+        versionName = "1.2.0-beta1"
+    }
+
+    signingConfigs {
+        // 正式 Release 签名：仅当 4 个环境变量齐全且 keystore 文件可读时启用
+        create("releaseFormal") {
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+            }
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
     }
 
     buildTypes {
         release {
             // 发布速度构建：关闭调试，保证流畅度；不开启 R8 以避免序列化/Media3/Coil 反射风险；
-            // 使用 debug 签名，可直接覆盖安装旧版 alpha 而无需卸载
+            // 默认使用 debug 签名，可直接覆盖安装旧版 alpha / beta 而无需卸载；
+            // 若配置了正式签名环境变量（KEYSTORE_PATH / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD）则改用正式签名
             isDebuggable = false
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasFormalReleaseSigning) {
+                signingConfigs.getByName("releaseFormal")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {

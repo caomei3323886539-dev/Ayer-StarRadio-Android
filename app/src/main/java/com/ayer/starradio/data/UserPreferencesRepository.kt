@@ -23,6 +23,19 @@ enum class RepeatModePref { OFF, ALL, ONE }
 
 enum class PlayerVisualMode { COVER, VINYL }
 
+/** 歌词字号档位（相对标准字号的缩放）。 */
+enum class LyricFontSize(val label: String, val scale: Float) {
+    SMALL("小", 0.84f),
+    STANDARD("标准", 1.0f),
+    LARGE("大", 1.22f);
+
+    fun next(): LyricFontSize = when (this) { SMALL -> STANDARD; STANDARD -> LARGE; LARGE -> SMALL }
+
+    companion object {
+        fun fromName(name: String?): LyricFontSize = entries.firstOrNull { it.name == name } ?: STANDARD
+    }
+}
+
 @Serializable
 data class HistoryEntry(val trackId: String, val playedAtMs: Long)
 
@@ -41,6 +54,14 @@ data class UserPreferences(
     val playerVisualMode: PlayerVisualMode = PlayerVisualMode.COVER,
     /** 用户自定义歌单 */
     val playlists: List<UserPlaylist> = emptyList(),
+    // ---- 1.2.0-beta1 新增偏好（均有默认值，旧存档无需迁移） ----
+    val playbackSpeed: com.ayer.starradio.playback.PlaybackSpeed = com.ayer.starradio.playback.PlaybackSpeed.X100,
+    val audioPreset: com.ayer.starradio.playback.AudioPreset = com.ayer.starradio.playback.AudioPreset.STANDARD,
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.DEFAULT,
+    val lyricFontSize: LyricFontSize = LyricFontSize.STANDARD,
+    /** null 表示尚未初始化 known_track_ids */
+    val knownTrackIds: Set<String>? = null,
+    val pendingNewTrackIds: Set<String> = emptySet(),
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -56,6 +77,12 @@ class UserPreferencesRepository(private val context: Context) {
         private val KEY_REPEAT = stringPreferencesKey("repeat_mode")
         private val KEY_VISUAL_MODE = stringPreferencesKey("player_visual_mode")
         private val KEY_PLAYLISTS = stringPreferencesKey("playlists_json")
+        private val KEY_SPEED = stringPreferencesKey("playback_speed")
+        private val KEY_AUDIO_PRESET = stringPreferencesKey("audio_preset")
+        private val KEY_LIBRARY_SORT = stringPreferencesKey("library_sort_order")
+        private val KEY_LYRIC_FONT = stringPreferencesKey("lyric_font_size")
+        private val KEY_KNOWN_TRACKS = stringPreferencesKey("known_track_ids")
+        private val KEY_PENDING_NEW = stringPreferencesKey("pending_new_track_ids")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -74,6 +101,12 @@ class UserPreferencesRepository(private val context: Context) {
             repeatMode = runCatching { RepeatModePref.valueOf(p[KEY_REPEAT] ?: "OFF") }.getOrDefault(RepeatModePref.OFF),
             playerVisualMode = runCatching { PlayerVisualMode.valueOf(p[KEY_VISUAL_MODE] ?: "COVER") }.getOrDefault(PlayerVisualMode.COVER),
             playlists = p[KEY_PLAYLISTS]?.let { runCatching { json.decodeFromString(playlistList, it) }.getOrNull() } ?: emptyList(),
+            playbackSpeed = com.ayer.starradio.playback.PlaybackSpeed.fromName(p[KEY_SPEED]),
+            audioPreset = com.ayer.starradio.playback.AudioPreset.fromName(p[KEY_AUDIO_PRESET]),
+            librarySortOrder = LibrarySortOrder.fromName(p[KEY_LIBRARY_SORT]),
+            lyricFontSize = LyricFontSize.fromName(p[KEY_LYRIC_FONT]),
+            knownTrackIds = p[KEY_KNOWN_TRACKS]?.let { runCatching { json.decodeFromString(stringList, it).toSet() }.getOrNull() },
+            pendingNewTrackIds = p[KEY_PENDING_NEW]?.let { runCatching { json.decodeFromString(stringList, it).toSet() }.getOrNull() } ?: emptySet(),
         )
     }
 
@@ -89,6 +122,43 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setLauncherIconSkin(skin: ThemeSkin) {
         context.dataStore.edit { it[KEY_ICON_SKIN] = skin.name }
+    }
+
+    suspend fun setPlaybackSpeed(speed: com.ayer.starradio.playback.PlaybackSpeed) {
+        context.dataStore.edit { it[KEY_SPEED] = speed.name }
+    }
+
+    suspend fun setAudioPreset(preset: com.ayer.starradio.playback.AudioPreset) {
+        context.dataStore.edit { it[KEY_AUDIO_PRESET] = preset.name }
+    }
+
+    suspend fun setLibrarySortOrder(order: LibrarySortOrder) {
+        context.dataStore.edit { it[KEY_LIBRARY_SORT] = order.name }
+    }
+
+    suspend fun setLyricFontSize(size: LyricFontSize) {
+        context.dataStore.edit { it[KEY_LYRIC_FONT] = size.name }
+    }
+
+    /** 根据最新线上曲目 ID 更新 known_track_ids / 待提示新曲目，返回本次 diff。 */
+    suspend fun syncKnownTracks(currentIds: Collection<String>): NewTrackDiff {
+        var result: NewTrackDiff? = null
+        context.dataStore.edit { p ->
+            val known = p[KEY_KNOWN_TRACKS]?.let { runCatching { json.decodeFromString(stringList, it).toSet() }.getOrNull() }
+            val pending = p[KEY_PENDING_NEW]?.let { runCatching { json.decodeFromString(stringList, it).toSet() }.getOrNull() } ?: emptySet()
+            val diff = NewTrackDetector.diff(known, pending, currentIds)
+            result = diff
+            if (currentIds.any { it.isNotBlank() }) {
+                p[KEY_KNOWN_TRACKS] = json.encodeToString(stringList, diff.knownIds.sorted())
+                p[KEY_PENDING_NEW] = json.encodeToString(stringList, diff.newIds.sorted())
+            }
+        }
+        return result!!
+    }
+
+    /** 用户点击新歌提示后消除。 */
+    suspend fun clearPendingNewTracks() {
+        context.dataStore.edit { it[KEY_PENDING_NEW] = json.encodeToString(stringList, emptyList()) }
     }
 
     suspend fun setPlayerVisualMode(mode: PlayerVisualMode) {
