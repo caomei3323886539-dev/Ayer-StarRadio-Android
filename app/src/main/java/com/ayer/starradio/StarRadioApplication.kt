@@ -6,12 +6,16 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.ayer.starradio.data.CatalogRepository
+import com.ayer.starradio.data.StarRadioCoverCacheInterceptor
+import com.ayer.starradio.data.StarRadioMirrorFailoverInterceptor
 import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.data.UserPreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 class StarRadioApplication : Application(), ImageLoaderFactory {
 
@@ -40,15 +44,26 @@ class StarRadioApplication : Application(), ImageLoaderFactory {
         }
     }
 
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(cacheDir.resolve("cover_cache"))
-                .maxSizeBytes(256L * 1024 * 1024)
-                .build()
-        }
-        .crossfade(true)
-        .respectCacheHeaders(false)
-        .build()
+    override fun newImageLoader(): ImageLoader {
+        // 封面（播放页 / 资料库 / 设置页迷你播放条）共用带故障转移的 OkHttp，
+        // 连接 8s、读取 15s，失败后立刻切到下一条国内可用 CDN。
+        val coverClient = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor(StarRadioMirrorFailoverInterceptor())
+            .build()
+        return ImageLoader.Builder(this)
+            .okHttpClient(coverClient)
+            .components { add(StarRadioCoverCacheInterceptor()) }
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("cover_cache"))
+                    .maxSizeBytes(256L * 1024 * 1024)
+                    .build()
+            }
+            .crossfade(true)
+            .respectCacheHeaders(false)
+            .build()
+    }
 }

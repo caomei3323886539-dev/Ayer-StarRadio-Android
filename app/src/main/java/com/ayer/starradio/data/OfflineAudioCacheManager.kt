@@ -34,8 +34,9 @@ data class OfflineCacheState(
 class OfflineAudioCacheManager(
     context: Context,
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .addInterceptor(StarRadioMirrorFailoverInterceptor())
         .build(),
 ) {
     companion object {

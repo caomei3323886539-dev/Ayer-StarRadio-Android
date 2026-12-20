@@ -12,6 +12,8 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import com.ayer.starradio.data.StarRadioMirrorFailoverInterceptor
+import com.ayer.starradio.data.StarRadioMirrorRouter
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import java.io.File
@@ -55,6 +57,7 @@ object StarRadioPlaybackCache {
             .connectTimeout(PlaybackStreamingConfig.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(PlaybackStreamingConfig.READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .retryOnConnectionFailure(PlaybackStreamingConfig.RETRY_ON_CONNECTION_FAILURE)
+            .addInterceptor(StarRadioMirrorFailoverInterceptor())
             .build()
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent("Ayer-StarRadio-Android")
@@ -62,6 +65,9 @@ object StarRadioPlaybackCache {
             .setCache(cache)
             .setUpstreamDataSourceFactory(httpFactory)
             .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(cache))
+            .setCacheKeyFactory { dataSpec ->
+                StarRadioMirrorRouter.cacheKeyForUrl(dataSpec.uri.toString(), dataSpec.key)
+            }
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         return DefaultDataSource.Factory(app, cacheDataSourceFactory)
     }

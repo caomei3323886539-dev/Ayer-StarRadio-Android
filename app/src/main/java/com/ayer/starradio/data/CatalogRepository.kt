@@ -36,8 +36,10 @@ data class CatalogState(
 class CatalogRepository(private val context: Context) {
 
     companion object {
-        const val SITE_BASE = "https://caomei3323886539-dev.github.io/Ayer-StarRadio/"
-        const val CATALOG_URL = SITE_BASE + "data/tracks.json"
+        /** 官方 GitHub Pages 源，仅作为多 CDN 列表中的兜底线路。 */
+        const val SITE_BASE = StarRadioMirrorRouter.OFFICIAL_BASE
+        const val CATALOG_RELATIVE_PATH = StarRadioMirrorRouter.CATALOG_RELATIVE_PATH
+        val CATALOG_URL: String get() = StarRadioMirrorRouter.resolve(CATALOG_RELATIVE_PATH)
         private const val TAG = "CatalogRepository"
         private const val CACHE_FILE = "tracks_cache.json"
         private const val CACHE_META = "tracks_cache_meta.txt"
@@ -52,8 +54,9 @@ class CatalogRepository(private val context: Context) {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .addInterceptor(StarRadioMirrorFailoverInterceptor())
         .build()
 
     private val _state = MutableStateFlow(CatalogState())
@@ -85,7 +88,7 @@ class CatalogRepository(private val context: Context) {
         _state.value = _state.value.copy(isRefreshing = true)
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val body = httpGet(CATALOG_URL)
+                val body = httpGet(StarRadioMirrorRouter.resolve(CATALOG_RELATIVE_PATH))
                 val parsed = parseCatalog(body)
                 require(parsed.tracks.isNotEmpty() || _state.value.tracks.isEmpty()) { "线上曲库为空" }
                 val now = System.currentTimeMillis()
@@ -237,13 +240,5 @@ class CatalogRepository(private val context: Context) {
     }
 }
 
-/** 将相对路径解析为站点根目录下的绝对 URL（自动处理空格等需要编码的字符）。 */
-fun resolveUrl(path: String): String {
-    val p = path.trim()
-    val absolute = when {
-        p.startsWith("http://", true) || p.startsWith("https://", true) -> p
-        p.startsWith("//") -> "https:$p"
-        else -> CatalogRepository.SITE_BASE + p.removePrefix("./").removePrefix("/")
-    }
-    return absolute.replace(" ", "%20")
-}
+/** 将相对路径解析为当前最快可用 CDN 上的绝对 URL，并改写旧的 github.io 缓存地址。 */
+fun resolveUrl(path: String): String = StarRadioMirrorRouter.resolve(path)

@@ -15,7 +15,7 @@ object PlaybackStreamingConfig {
 
     const val MIN_LOADABLE_RETRY_COUNT = 5
 
-    const val CONNECT_TIMEOUT_SECONDS = 15L
+    const val CONNECT_TIMEOUT_SECONDS = 8L
     const val READ_TIMEOUT_SECONDS = 30L
     const val RETRY_ON_CONNECTION_FAILURE = true
 }
