@@ -170,14 +170,6 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { prefsRepo.setRepeatMode(player.state.value.repeatMode.toPref()) }
     }
 
-    fun adjustLyricOffset(trackId: String, deltaMs: Long) {
-        viewModelScope.launch { prefsRepo.adjustLyricOffset(trackId, deltaMs) }
-    }
-
-    fun resetLyricOffset(trackId: String) {
-        viewModelScope.launch { prefsRepo.resetLyricOffset(trackId) }
-    }
-
     fun cacheSizeBytes(): Long = catalogRepo.cacheSizeBytes()
 
     override fun onCleared() {

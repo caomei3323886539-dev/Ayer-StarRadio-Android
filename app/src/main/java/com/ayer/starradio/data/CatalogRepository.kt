@@ -124,8 +124,9 @@ class CatalogRepository(private val context: Context) {
                 LrcParser.parse(text)
             }
         }
-        if (lines.isNotEmpty()) lyricsMemory[track.id] = lines
-        lines
+        val corrected = LyricTimingCorrection.correct(track.id, lines)
+        if (corrected.isNotEmpty()) lyricsMemory[track.id] = corrected
+        corrected
     }
 
     fun cacheSizeBytes(): Long {
