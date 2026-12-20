@@ -5,6 +5,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -83,7 +85,16 @@ import androidx.compose.ui.unit.sp
 import com.ayer.starradio.data.LocalMusicScanner
 import com.ayer.starradio.data.LrcParser
 import com.ayer.starradio.data.LyricLine
+import com.ayer.starradio.data.LyricFontSize
 import com.ayer.starradio.data.PlayerVisualMode
+import com.ayer.starradio.playback.AudioPreset
+import com.ayer.starradio.playback.PlaybackSpeed
+import com.ayer.starradio.playback.SleepTimerOption
+import com.ayer.starradio.playback.SleepTimerState
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Speed
 import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.playback.PlaybackUiState
 import com.ayer.starradio.playback.RepeatMode
@@ -186,12 +197,26 @@ fun NowPlayingSheet(
     onAddToPlaylist: () -> Unit,
     onToggleOfflineCache: () -> Unit,
     onPlayQueueItem: (Int) -> Unit,
+    sleepTimer: SleepTimerState = SleepTimerState(),
+    sleepNowMs: Long = 0L,
+    playbackSpeed: PlaybackSpeed = PlaybackSpeed.X100,
+    audioPreset: AudioPreset = AudioPreset.STANDARD,
+    lyricFontSize: LyricFontSize = LyricFontSize.STANDARD,
+    onSetSleepTimer: (SleepTimerOption) -> Unit = {},
+    onSetPlaybackSpeed: (PlaybackSpeed) -> Unit = {},
+    onSetAudioPreset: (AudioPreset) -> Unit = {},
+    onCycleLyricFontSize: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
 ) {
     val track = state.currentTrack ?: return
     val palette = StarTheme.palette
     val npc = if (palette.skin == ThemeSkin.SLETIA) SletiaNowPlayingColors else DefaultNowPlayingColors
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
+    var showSpeedEffects by remember { mutableStateOf(false) }
+    var shareAnchor by remember { mutableStateOf<Int?>(null) }
+    var showShare by remember { mutableStateOf(false) }
     val blockThrough = remember { MutableInteractionSource() }
     val sheetShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
     val isLocal = LocalMusicScanner.isLocalTrack(track)
@@ -337,14 +362,56 @@ fun NowPlayingSheet(
             ) {
                 when {
                     showLyrics -> {
-                        LyricsPanel(
-                            lyrics = lyrics,
-                            positionMs = state.positionMs,
-                            hasLyrics = track.hasLyrics,
-                            onSeek = onSeek,
-                            activeTranslation = npc.activeTranslation,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        Box(Modifier.fillMaxSize()) {
+                            LyricsPanel(
+                                lyrics = lyrics,
+                                positionMs = state.positionMs,
+                                hasLyrics = track.hasLyrics,
+                                onSeek = onSeek,
+                                activeTranslation = npc.activeTranslation,
+                                fontScale = lyricFontSize.scale,
+                                onLongPressLine = { index ->
+                                    shareAnchor = index
+                                    showShare = true
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            // 歌词面板右上角：字号切换 + 歌词卡片分享
+                            Row(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 2.dp, end = 2.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onCycleLyricFontSize)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.FormatSize, contentDescription = "歌词字号", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(lyricFontSize.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (lyrics.lines.isNotEmpty()) {
+                                    Box(
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                shareAnchor = null
+                                                showShare = true
+                                            }
+                                            .padding(6.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.IosShare, contentDescription = "歌词卡片 / 分享", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                     visualMode == PlayerVisualMode.VINYL -> {
                         VinylTurntable(
@@ -482,8 +549,69 @@ fun NowPlayingSheet(
                     .clickable { showQueue = true }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             )
+            Spacer(Modifier.height(8.dp))
+            // 快捷操作区：睡眠定时 + 倍速与音效
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val sleepText = SleepTimerState.describe(sleepTimer, sleepNowMs)
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (sleepTimer.isActive) npc.activeAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f))
+                        .clickable { showSleepTimer = true }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Bedtime, contentDescription = "睡眠定时", tint = if (sleepTimer.isActive) npc.activeAccent else Color.White.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(sleepText ?: "睡眠定时", color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .clickable { showSpeedEffects = true }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Speed, contentDescription = "倍速与音效", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "倍速与音效 · " + playbackSpeed.label + (if (audioPreset != AudioPreset.STANDARD) " · " + audioPreset.label else ""),
+                        color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
         }
+    }
+
+    if (showSleepTimer) {
+        SleepTimerSheet(state = sleepTimer, nowMs = sleepNowMs, onSelect = onSetSleepTimer, onDismiss = { showSleepTimer = false })
+    }
+    if (showSpeedEffects) {
+        SpeedAndEffectsSheet(
+            speed = playbackSpeed,
+            preset = audioPreset,
+            onSelectSpeed = onSetPlaybackSpeed,
+            onSelectPreset = onSetAudioPreset,
+            onDismiss = { showSpeedEffects = false },
+        )
+    }
+    if (showShare && lyrics.lines.isNotEmpty()) {
+        val initial = remember(shareAnchor, lyrics.lines) {
+            val anchor = shareAnchor
+            if (anchor != null) setOf(anchor) else LyricShareFormatter.defaultSelection(
+                lyrics.lines,
+                LrcParser.currentIndex(lyrics.lines, state.positionMs + 250L),
+            )
+        }
+        LyricShareDialog(
+            track = track,
+            lines = lyrics.lines,
+            initialSelection = initial,
+            onMessage = onShowMessage,
+            onDismiss = { showShare = false },
+        )
     }
 
     if (showQueue) {
@@ -622,18 +750,35 @@ fun LyricsPanel(
     onSeek: (Long) -> Unit,
     activeTranslation: Color,
     modifier: Modifier = Modifier,
+    fontScale: Float = 1f,
+    onLongPressLine: (Int) -> Unit = {},
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         when {
             lyrics.loading -> CircularProgressIndicator(color = Color.White)
             !hasLyrics || lyrics.lines.isEmpty() -> Text("这首歌暂无同步歌词", color = Color.White.copy(alpha = 0.75f), fontSize = 16.sp)
-            else -> SyncedLyrics(lines = lyrics.lines, positionMs = positionMs, onSeek = onSeek, translationColor = activeTranslation)
+            else -> SyncedLyrics(
+                lines = lyrics.lines,
+                positionMs = positionMs,
+                onSeek = onSeek,
+                translationColor = activeTranslation,
+                fontScale = fontScale,
+                onLongPressLine = onLongPressLine,
+            )
         }
     }
 }
 
 @Composable
-private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long) -> Unit, translationColor: Color) {
+@kotlin.OptIn(ExperimentalFoundationApi::class)
+private fun SyncedLyrics(
+    lines: List<LyricLine>,
+    positionMs: Long,
+    onSeek: (Long) -> Unit,
+    translationColor: Color,
+    fontScale: Float = 1f,
+    onLongPressLine: (Int) -> Unit = {},
+) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // +250ms 视觉提前量，抵消音频管线与高亮/滚动动画延迟，让歌词卡在开口节拍上
@@ -707,29 +852,32 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable {
+                        .combinedClickable(
+                            onLongClick = { onLongPressLine(index) },
+                            onClick = {
                             resumeJob?.cancel()
                             isUserDragging = false
                             pauseAutoScroll = false
                             onSeek(line.timeMs)
                             scope.launch { listState.animateScrollToItem(index = index, scrollOffset = 0) }
-                        }
+                            },
+                        )
                         .padding(vertical = 2.dp),
                 ) {
                     if (line.text.isNotBlank()) {
                         Text(
                             line.text,
                             color = color,
-                            fontSize = if (active) 25.sp else 20.sp,
+                            fontSize = (if (active) 25.sp else 20.sp) * fontScale,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                            lineHeight = if (active) 32.sp else 27.sp,
+                            lineHeight = (if (active) 32.sp else 27.sp) * fontScale,
                         )
                     }
                     if (!line.translation.isNullOrBlank()) {
                         Text(
                             line.translation,
                             color = if (active) translationColor else Color.White.copy(alpha = 0.30f),
-                            fontSize = if (active) 16.sp else 14.sp,
+                            fontSize = (if (active) 16.sp else 14.sp) * fontScale,
                             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                         )
                     }

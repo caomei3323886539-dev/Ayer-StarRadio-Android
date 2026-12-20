@@ -92,6 +92,8 @@ data class Track(
     val updatedAt: String?,
     val audioBytes: Long?,
     val audioMime: String?,
+    /** 已知时长（毫秒）；本机音乐来自 MediaStore，线上曲目为播放/探测后记录 */
+    val durationMs: Long? = null,
 ) {
     val hasLyrics: Boolean get() = lyrics !is LyricsSource.None
 }

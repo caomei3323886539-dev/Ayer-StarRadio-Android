@@ -66,6 +66,7 @@ object LocalMusicScanner {
                 val colSize = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
                 val colMime = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
                 val colDisplay = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val colDuration = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(colId)
@@ -83,6 +84,7 @@ object LocalMusicScanner {
                     val rawAlbum = cursor.getString(colAlbum)?.trim().orEmpty()
                     val album = if (rawAlbum.isEmpty() || rawAlbum == "<unknown>") "本机音频" else rawAlbum
                     val albumId = cursor.getLong(colAlbumId)
+                    val duration = colDuration.takeIf { it >= 0 }?.let { cursor.getLong(it) }?.takeIf { it > 0L }
                     val size = cursor.getLong(colSize).takeIf { it > 0L }
                     val audioUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                     val coverUri = if (albumId > 0L) ContentUris.withAppendedId(ALBUM_ART_URI, albumId).toString() else null
@@ -99,6 +101,7 @@ object LocalMusicScanner {
                         updatedAt = null,
                         audioBytes = size,
                         audioMime = mime,
+                        durationMs = duration,
                     )
                 }
             }

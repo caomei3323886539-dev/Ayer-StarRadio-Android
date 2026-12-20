@@ -12,12 +12,21 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.ayer.starradio.StarRadioApplication
 import com.ayer.starradio.widget.StarRadioWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** 后台播放服务：Media3 MediaSessionService + ExoPlayer，并实时同步桌面播放小组件。 */
 class StarRadioPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val widgetSyncListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = pushWidgetState()
@@ -43,7 +52,27 @@ class StarRadioPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(widgetSyncListener)
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                AudioEffectsManager.attach(audioSessionId)
+            }
+        })
+        AudioEffectsManager.attach(player.audioSessionId)
         mediaSession = MediaSession.Builder(this, player).build()
+        // 恢复并持续同步倍速与音效预设（DataStore 持久化）
+        val prefsRepo = (application as? StarRadioApplication)?.preferencesRepository
+        if (prefsRepo != null) {
+            serviceScope.launch {
+                prefsRepo.preferences.map { it.playbackSpeed }.distinctUntilChanged().collect { speed ->
+                    runCatching { player.setPlaybackSpeed(speed.value) }
+                }
+            }
+            serviceScope.launch {
+                prefsRepo.preferences.map { it.audioPreset }.distinctUntilChanged().collect { preset ->
+                    AudioEffectsManager.setPreset(preset)
+                }
+            }
+        }
         pushWidgetState()
     }
 
@@ -90,6 +119,8 @@ class StarRadioPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
+        AudioEffectsManager.release()
         mediaSession?.run {
             player.removeListener(widgetSyncListener)
             player.release()

@@ -42,6 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import com.ayer.starradio.ui.StarRadioViewModel
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +105,14 @@ fun LibraryScreen(
     onRemoveFromPlaylist: (String, String) -> Unit,
     onScanLocalMusic: () -> Unit,
     onRefresh: () -> Unit,
+    sortOrder: com.ayer.starradio.data.LibrarySortOrder = com.ayer.starradio.data.LibrarySortOrder.DEFAULT,
+    onSelectSortOrder: (com.ayer.starradio.data.LibrarySortOrder) -> Unit = {},
+    durations: Map<String, Long> = emptyMap(),
+    newTrackIds: Set<String> = emptySet(),
+    onDismissNewTracks: () -> Unit = {},
+    playlistCacheProgress: StarRadioViewModel.PlaylistCacheProgress? = null,
+    onCachePlaylistOffline: (String, List<Track>) -> Unit = { _, _ -> },
+    onCancelPlaylistCache: () -> Unit = {},
 ) {
     val palette = StarTheme.palette
     val context = LocalContext.current
@@ -112,6 +123,8 @@ fun LibraryScreen(
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var deletingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var hasAudioPerm by remember { mutableStateOf(LocalMusicScanner.hasPermission(context)) }
+    var showOnlyNew by rememberSaveable { mutableStateOf(false) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasAudioPerm = granted || LocalMusicScanner.hasPermission(context)
@@ -123,7 +136,7 @@ fun LibraryScreen(
         playlists.firstOrNull { it.id == selectedPlaylistId }
     }
 
-    val filteredTracks = remember(catalog.tracks, localTracks, favorites, recentIds, query, filter, allById) {
+    val unsortedTracks = remember(catalog.tracks, localTracks, favorites, recentIds, query, filter, allById) {
         val base = when (filter) {
             LibraryFilter.ALL -> catalog.tracks.distinctBy { it.id }
             LibraryFilter.FAVORITES -> (catalog.tracks + localTracks).filter { it.id in favorites }.distinctBy { it.id }
@@ -137,12 +150,21 @@ fun LibraryScreen(
         }
     }
 
+    val filteredTracks = remember(unsortedTracks, sortOrder, durations, showOnlyNew, newTrackIds) {
+        val base = if (showOnlyNew && newTrackIds.isNotEmpty()) unsortedTracks.filter { it.id in newTrackIds } else unsortedTracks
+        com.ayer.starradio.data.LibrarySorter.sort(base, sortOrder) { t -> t.durationMs ?: durations[t.id] ?: 0L }
+    }
+    LaunchedEffect(newTrackIds.isEmpty()) {
+        if (newTrackIds.isEmpty()) showOnlyNew = false
+    }
+
     PullToRefreshBox(
         isRefreshing = catalog.isRefreshing,
         onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = contentPadding.calculateTopPadding() + 12.dp,
@@ -164,6 +186,33 @@ fun LibraryScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                if (newTrackIds.isNotEmpty()) {
+                    com.ayer.starradio.ui.components.NewTracksNoticePill(
+                        count = newTrackIds.size,
+                        onClick = {
+                            filter = LibraryFilter.ALL
+                            selectedPlaylistId = null
+                            query = ""
+                            showOnlyNew = true
+                            onDismissNewTracks()
+                        },
+                        modifier = Modifier.padding(horizontal = 0.dp),
+                    )
+                }
+                if (showOnlyNew) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("正在查看新上架歌曲", color = palette.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            "显示全部",
+                            color = palette.onBackgroundMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showOnlyNew = false }.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
 
                 // 搜索框
                 Row(
@@ -232,6 +281,35 @@ fun LibraryScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                // 排序方式：默认 / 歌名 A–Z / 歌手 / 时长
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("排序", color = palette.onBackgroundMuted, fontSize = 12.sp)
+                    com.ayer.starradio.data.LibrarySortOrder.entries.forEach { o ->
+                        val selected = o == sortOrder
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .then(if (selected) Modifier.background(palette.accent.copy(alpha = 0.18f)) else Modifier)
+                                .clickable { onSelectSortOrder(o) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                o.label,
+                                color = if (selected) palette.accent else palette.onBackgroundMuted,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
             }
 
@@ -275,6 +353,32 @@ fun LibraryScreen(
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("播放全部", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    val caching = playlistCacheProgress?.takeIf { it.playlistId == activePlaylist.id }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .liquidGlass(RoundedCornerShape(50))
+                                            .clickable {
+                                                if (caching != null) onCancelPlaylistCache()
+                                                else onCachePlaylistOffline(activePlaylist.id, plTracks)
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (caching != null) {
+                                            CircularProgressIndicator(Modifier.size(14.dp), color = palette.accent, strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "正在缓存 " + (caching.done + 1).coerceAtMost(caching.total) + " / " + caching.total + " · 取消",
+                                                color = palette.onBackground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("离线缓存全部", color = palette.onBackground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                 }
                             }

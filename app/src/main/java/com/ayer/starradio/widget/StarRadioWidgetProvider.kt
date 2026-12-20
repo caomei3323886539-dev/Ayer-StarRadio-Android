@@ -21,7 +21,9 @@ import coil.request.SuccessResult
 import coil.size.Scale
 import com.ayer.starradio.MainActivity
 import com.ayer.starradio.R
+import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.playback.StarRadioPlaybackService
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,6 +50,31 @@ class StarRadioWidgetProvider : AppWidgetProvider() {
         @Volatile private var lastPlaying: Boolean = false
         @Volatile private var cachedCoverUrl: String? = null
         @Volatile private var cachedCoverBitmap: Bitmap? = null
+        /** 当前主题皮肤（null 表示尚未读取 DataStore） */
+        @Volatile private var currentSkin: ThemeSkin? = null
+
+        const val ACTION_THEME_CHANGED = "com.ayer.starradio.widget.ACTION_THEME_CHANGED"
+
+        private suspend fun resolveSkin(context: Context): ThemeSkin {
+            currentSkin?.let { return it }
+            val skin = runCatching {
+                (context.applicationContext as? com.ayer.starradio.StarRadioApplication)
+                    ?.preferencesRepository?.preferences?.first()?.themeSkin
+            }.getOrNull() ?: ThemeSkin.DEFAULT
+            currentSkin = skin
+            return skin
+        }
+
+        /** 主题切换时立即刷新桌面小组件配色。 */
+        fun onThemeChanged(context: Context, skin: ThemeSkin) {
+            currentSkin = skin
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext)
+            val ids = manager.getAppWidgetIds(ComponentName(appContext, StarRadioWidgetProvider::class.java))
+            if (ids.isEmpty()) return
+            val bmp = if (lastCoverUrl != null && lastCoverUrl == cachedCoverUrl) cachedCoverBitmap else null
+            pushViews(appContext, manager, ids, bmp, skin)
+        }
 
         fun updateAll(
             context: Context,
@@ -67,7 +94,10 @@ class StarRadioWidgetProvider : AppWidgetProvider() {
             if (ids.isEmpty()) return
 
             val bitmapNow = if (coverUrl != null && coverUrl == cachedCoverUrl) cachedCoverBitmap else null
-            pushViews(appContext, manager, ids, bitmapNow)
+            scope.launch {
+                val skin = resolveSkin(appContext)
+                pushViews(appContext, manager, ids, bitmapNow, skin)
+            }
 
             if (!coverUrl.isNullOrBlank() && coverUrl != cachedCoverUrl) {
                 scope.launch {
@@ -76,7 +106,7 @@ class StarRadioWidgetProvider : AppWidgetProvider() {
                     cachedCoverBitmap = bmp
                     if (coverUrl == lastCoverUrl) {
                         val currentIds = manager.getAppWidgetIds(ComponentName(appContext, StarRadioWidgetProvider::class.java))
-                        if (currentIds.isNotEmpty()) pushViews(appContext, manager, currentIds, bmp)
+                        if (currentIds.isNotEmpty()) pushViews(appContext, manager, currentIds, bmp, resolveSkin(appContext))
                     }
                 }
             }
@@ -87,8 +117,12 @@ class StarRadioWidgetProvider : AppWidgetProvider() {
             manager: AppWidgetManager,
             widgetIds: IntArray,
             coverBitmap: Bitmap?,
-        ) {
-            val views = RemoteViews(context.packageName, R.layout.widget_star_radio).apply {
+            skin: ThemeSkin = currentSkin ?: ThemeSkin.DEFAULT,
+    ) {
+            val sletia = skin == ThemeSkin.SLETIA
+        val views = RemoteViews(context.packageName, R.layout.widget_star_radio).apply {
+                setInt(R.id.widget_root, "setBackgroundResource", if (sletia) R.drawable.widget_bg_sletia else R.drawable.widget_bg)
+                setInt(R.id.widget_btn_play, "setBackgroundResource", if (sletia) R.drawable.widget_play_btn_bg_sletia else R.drawable.widget_play_btn_bg)
                 setTextViewText(R.id.widget_title, lastTitle)
                 setTextViewText(R.id.widget_artist, lastArtist)
                 setImageViewResource(
@@ -156,7 +190,12 @@ class StarRadioWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         val bmp = if (lastCoverUrl != null && lastCoverUrl == cachedCoverUrl) cachedCoverBitmap else null
-        pushViews(context.applicationContext, appWidgetManager, appWidgetIds, bmp)
+        val appContext = context.applicationContext
+        // 进程被重建后 onUpdate 可能先于任何播放事件到达，此时异步读取 DataStore 主题
+        scope.launch {
+            val skin = resolveSkin(appContext)
+            pushViews(appContext, appWidgetManager, appWidgetIds, bmp, skin)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {

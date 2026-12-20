@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,12 @@ fun SettingsScreen(
     onBuildBackupJson: () -> String,
     onImportBackupJson: (String) -> Unit,
     onShowMessage: (String) -> Unit,
+    sleepTimer: com.ayer.starradio.playback.SleepTimerState = com.ayer.starradio.playback.SleepTimerState(),
+    sleepNowMs: Long = 0L,
+    onSetSleepTimer: (com.ayer.starradio.playback.SleepTimerOption) -> Unit = {},
+    updateChecking: Boolean = false,
+    onCheckUpdates: () -> Unit = {},
+    onSetLyricFontSize: (com.ayer.starradio.data.LyricFontSize) -> Unit = {},
 ) {
     val palette = StarTheme.palette
     val context = LocalContext.current
@@ -84,6 +91,7 @@ fun SettingsScreen(
     val desiredIcon = if (prefs.syncLauncherIcon) prefs.themeSkin else prefs.launcherIconSkin
     val hasPendingIcon = remember(desiredIcon) { AppIconManager.hasPendingChange(context, desiredIcon) }
     var confirmClearAudio by remember { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -149,6 +157,41 @@ fun SettingsScreen(
                         onClick = { onSelectSkin(ThemeSkin.SLETIA) },
                         modifier = Modifier.weight(1f),
                     )
+                }
+                Spacer(Modifier.height(10.dp))
+                // 角色皮肤扩展槽位（仅预告，不触发主题或图标切换）
+                com.ayer.starradio.ui.theme.CharacterSkinRegistry.upcomingSlots.forEach { slot ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, palette.glassBorderTop, RoundedCornerShape(14.dp))
+                            .clickable { onShowMessage(com.ayer.starradio.ui.theme.CharacterSkinRegistry.UPCOMING_MESSAGE) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.linearGradient(
+                                        listOf(Color(0x55B0A8F1), Color(0x338A72D0), Color(0x224C327F)),
+                                    ),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("✦", color = palette.onBackgroundMuted, fontSize = 16.sp)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(slot.displayName, color = palette.onBackground, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "已上线：" + com.ayer.starradio.ui.theme.CharacterSkinRegistry.released.joinToString(" · ") { it.displayName },
+                                color = palette.onBackgroundMuted, fontSize = 11.sp,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -288,12 +331,83 @@ fun SettingsScreen(
         }
 
         item {
+            SettingsCard(title = "播放与歌词") {
+                val sleepText = com.ayer.starradio.playback.SleepTimerState.describe(sleepTimer, sleepNowMs)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showSleepTimer = true }
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("睡眠定时关闭", color = palette.onBackground, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text(sleepText ?: "未开启", color = if (sleepText != null) palette.accent else palette.onBackgroundMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("歌词字号", color = palette.onBackground, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.ayer.starradio.data.LyricFontSize.entries.forEach { size ->
+                        com.ayer.starradio.ui.components.ChoicePill(
+                            text = size.label,
+                            selected = prefs.lyricFontSize == size,
+                            modifier = Modifier.weight(1f),
+                        ) { onSetLyricFontSize(size) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                InfoRow("播放倍速", prefs.playbackSpeed.label)
+                InfoRow("音效预设", prefs.audioPreset.label)
+                Text("倍速与音效可在全屏播放页底部「倍速与音效」中调整。", color = palette.onBackgroundMuted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp))
+            }
+        }
+
+        item {
+            SettingsCard(title = "版本与更新") {
+                InfoRow("当前版本", "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .liquidGlass(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !updateChecking, onClick = onCheckUpdates)
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    if (updateChecking) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = palette.accent, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在检查更新…", color = palette.onBackground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("检查更新", color = palette.onBackground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("从 GitHub Releases 获取最新版本；启动时会静默检查一次，发现新版本时展示更新日志。", color = palette.onBackgroundMuted, fontSize = 11.sp)
+            }
+        }
+
+        item {
             SettingsCard(title = "关于星音电台") {
                 InfoRow("应用版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                 InfoRow("数据来源", "caomei3323886539-dev.github.io/Ayer-StarRadio")
                 InfoRow("播放引擎", "AndroidX Media3 ExoPlayer + 原生桌面微件")
             }
         }
+    }
+
+    if (showSleepTimer) {
+        com.ayer.starradio.ui.components.SleepTimerSheet(
+            state = sleepTimer,
+            nowMs = sleepNowMs,
+            onSelect = onSetSleepTimer,
+            onDismiss = { showSleepTimer = false },
+        )
     }
 
     if (confirmClearAudio) {

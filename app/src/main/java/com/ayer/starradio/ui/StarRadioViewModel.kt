@@ -4,7 +4,29 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ayer.starradio.StarRadioApplication
+import android.os.SystemClock
+import com.ayer.starradio.BuildConfig
+import com.ayer.starradio.data.AppUpdateChecker
 import com.ayer.starradio.data.BackupCodec
+import com.ayer.starradio.data.ReleaseInfo
+import com.ayer.starradio.data.UpdateCheckResult
+import com.ayer.starradio.playback.AudioEffectsManager
+import com.ayer.starradio.playback.AudioPreset
+import com.ayer.starradio.playback.PlaybackSpeed
+import com.ayer.starradio.playback.SleepTimerMode
+import com.ayer.starradio.playback.SleepTimerOption
+import com.ayer.starradio.playback.SleepTimerState
+import com.ayer.starradio.data.LibrarySortOrder
+import com.ayer.starradio.data.LyricFontSize
+import com.ayer.starradio.widget.StarRadioWidgetProvider
+import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import com.ayer.starradio.data.CatalogRepository
 import com.ayer.starradio.data.CatalogState
 import com.ayer.starradio.data.LocalMusicScanner
@@ -63,6 +85,32 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _prefsLoaded = MutableStateFlow(false)
     val prefsLoaded: StateFlow<Boolean> = _prefsLoaded.asStateFlow()
 
+    // ---- 睡眠定时 ----
+    private val _sleepTimer = MutableStateFlow(SleepTimerState())
+    val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
+    private val _sleepNowMs = MutableStateFlow(SystemClock.elapsedRealtime())
+    /** 每秒刷新的单调时钟，用于显示剩余时间 */
+    val sleepNowMs: StateFlow<Long> = _sleepNowMs.asStateFlow()
+    private var sleepTicker: Job? = null
+
+    // ---- 检查更新 ----
+    private val updateChecker = AppUpdateChecker(BuildConfig.VERSION_NAME)
+    private val _updateChecking = MutableStateFlow(false)
+    val updateChecking: StateFlow<Boolean> = _updateChecking.asStateFlow()
+    private val _updateDialog = MutableStateFlow<ReleaseInfo?>(null)
+    /** 非空时展示更新日志弹窗 */
+    val updateDialog: StateFlow<ReleaseInfo?> = _updateDialog.asStateFlow()
+
+    // ---- 整单离线缓存 ----
+    data class PlaylistCacheProgress(val playlistId: String, val done: Int, val total: Int)
+    private val _playlistCacheProgress = MutableStateFlow<PlaylistCacheProgress?>(null)
+    val playlistCacheProgress: StateFlow<PlaylistCacheProgress?> = _playlistCacheProgress.asStateFlow()
+    private var playlistCacheJob: Job? = null
+
+    // ---- 时长索引（用于「时长」排序；线上曲目无元数据时长，按需从缓存文件或远端探测） ----
+    private val _durations = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val durations: StateFlow<Map<String, Long>> = _durations.asStateFlow()
+
     init {
         player.connect()
         viewModelScope.launch { catalogRepo.loadCachedThenRefresh() }
@@ -84,6 +132,45 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             player.playEvents.collect { id -> prefsRepo.addHistory(id) }
+        }
+        // 倍速同步到播放器（服务侧也会从 DataStore 恢复，双保险）
+        viewModelScope.launch {
+            prefsRepo.preferences.map { it.playbackSpeed }.distinctUntilChanged().collect { sp ->
+                player.setPlaybackSpeed(sp.value)
+            }
+        }
+        viewModelScope.launch {
+            prefsRepo.preferences.map { it.audioPreset }.distinctUntilChanged().collect { preset ->
+                AudioEffectsManager.setPreset(preset)
+            }
+        }
+        // 主题切换时同步桌面小组件配色
+        viewModelScope.launch {
+            prefsRepo.preferences.map { it.themeSkin }.distinctUntilChanged().collect { skin ->
+                runCatching { StarRadioWidgetProvider.onThemeChanged(appCtx, skin) }
+            }
+        }
+        // 新歌上架检测：仅在真正联网同步成功后（fromCache=false）比对
+        viewModelScope.launch {
+            catalogRepo.state.collect { state ->
+                if (!state.fromCache && state.catalog != null && state.tracks.isNotEmpty()) {
+                    runCatching { prefsRepo.syncKnownTracks(state.tracks.map { it.id }) }
+                }
+            }
+        }
+        // 「播完当前歌曲后停止」
+        player.onNaturalTrackEnd = {
+            if (_sleepTimer.value.mode == SleepTimerMode.END_OF_TRACK) {
+                _sleepTimer.value = SleepTimerState()
+                player.fadeOutAndPause()
+                _message.value = "当前歌曲已播完，睡眠定时已暂停播放"
+            }
+        }
+        // 启动后静默检查一次更新（失败不打扰）
+        viewModelScope.launch {
+            delay(2_500L)
+            val result = updateChecker.check()
+            if (result is UpdateCheckResult.UpdateAvailable) _updateDialog.value = result.release
         }
         viewModelScope.launch {
             player.state.collect { pb ->
@@ -139,6 +226,7 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val current = prefsRepo.preferences.first()
             prefsRepo.setThemeSkin(skin)
+            runCatching { StarRadioWidgetProvider.onThemeChanged(appCtx, skin) }
             if (current.syncLauncherIcon) {
                 appCtx.desiredLauncherIcon = skin
                 prefsRepo.setLauncherIconSkin(skin)
@@ -284,6 +372,162 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cacheSizeBytes(): Long = catalogRepo.cacheSizeBytes()
+
+    // ---- 1.2.0-beta1：检查更新 ----
+
+    fun checkForUpdates() {
+        if (_updateChecking.value) return
+        viewModelScope.launch {
+            _updateChecking.value = true
+            when (val result = updateChecker.check()) {
+                is UpdateCheckResult.UpdateAvailable -> _updateDialog.value = result.release
+                is UpdateCheckResult.UpToDate -> _message.value = "当前已是最新版本 v" + BuildConfig.VERSION_NAME
+                is UpdateCheckResult.Failed -> _message.value = "检查更新失败：" + result.reason
+            }
+            _updateChecking.value = false
+        }
+    }
+
+    fun dismissUpdateDialog() { _updateDialog.value = null }
+
+    // ---- 睡眠定时 ----
+
+    fun setSleepTimer(option: SleepTimerOption) {
+        sleepTicker?.cancel()
+        val current = player.state.value.currentTrack?.id
+        if (option == SleepTimerOption.END_OF_TRACK && current == null) {
+            _message.value = "请先播放一首歌曲再设置「播完当前歌曲后停止」"
+            return
+        }
+        val state = SleepTimerState.start(option, SystemClock.elapsedRealtime(), current)
+        _sleepTimer.value = state
+        _sleepNowMs.value = SystemClock.elapsedRealtime()
+        when (state.mode) {
+            SleepTimerMode.OFF -> _message.value = "睡眠定时已关闭"
+            SleepTimerMode.END_OF_TRACK -> _message.value = "将在本曲结束后停止播放"
+            SleepTimerMode.COUNTDOWN -> {
+                _message.value = "睡眠定时已开启：" + option.label + "后暂停播放"
+                sleepTicker = viewModelScope.launch {
+                    while (isActive) {
+                        val now = SystemClock.elapsedRealtime()
+                        _sleepNowMs.value = now
+                        val st = _sleepTimer.value
+                        if (st.mode != SleepTimerMode.COUNTDOWN) break
+                        if (st.isExpired(now)) {
+                            _sleepTimer.value = SleepTimerState()
+                            player.fadeOutAndPause()
+                            _message.value = "睡眠定时结束，已暂停播放"
+                            break
+                        }
+                        delay(1_000L)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 倍速与音效 ----
+
+    fun setPlaybackSpeed(speed: PlaybackSpeed) {
+        player.setPlaybackSpeed(speed.value)
+        viewModelScope.launch { prefsRepo.setPlaybackSpeed(speed) }
+    }
+
+    fun setAudioPreset(preset: AudioPreset) {
+        AudioEffectsManager.setPreset(preset)
+        viewModelScope.launch { prefsRepo.setAudioPreset(preset) }
+    }
+
+    // ---- 排序 / 歌词字号 / 新歌提示 ----
+
+    fun setLibrarySortOrder(order: LibrarySortOrder) {
+        viewModelScope.launch { prefsRepo.setLibrarySortOrder(order) }
+        if (order == LibrarySortOrder.DURATION) probeDurations()
+    }
+
+    fun setLyricFontSize(size: LyricFontSize) {
+        viewModelScope.launch { prefsRepo.setLyricFontSize(size) }
+    }
+
+    fun dismissNewTracksNotice() {
+        viewModelScope.launch { prefsRepo.clearPendingNewTracks() }
+    }
+
+    /** 记录当前播放曲目的时长，供时长排序使用。 */
+    fun noteDuration(trackId: String?, durationMs: Long) {
+        if (trackId == null || durationMs <= 0L) return
+        if (_durations.value[trackId] == durationMs) return
+        _durations.value = _durations.value + (trackId to durationMs)
+    }
+
+    private var probing = false
+    private fun probeDurations() {
+        if (probing) return
+        probing = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val all = catalogRepo.state.value.tracks + _localTracks.value
+                for (t in all) {
+                    if (t.durationMs != null || _durations.value.containsKey(t.id)) continue
+                    val uri = offlineCacheManager.resolvePlaybackUri(t)
+                    val d = runCatching {
+                        val mmr = MediaMetadataRetriever()
+                        try {
+                            when {
+                                uri.startsWith("file://") -> mmr.setDataSource(uri.removePrefix("file://"))
+                                uri.startsWith("content://") -> mmr.setDataSource(appCtx, android.net.Uri.parse(uri))
+                                else -> mmr.setDataSource(uri, emptyMap())
+                            }
+                            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        } finally {
+                            runCatching { mmr.release() }
+                        }
+                    }.getOrNull()
+                    if (d != null && d > 0L) _durations.value = _durations.value + (t.id to d)
+                }
+            } finally {
+                probing = false
+            }
+        }
+    }
+
+    // ---- 整单离线缓存 ----
+
+    fun cachePlaylistOffline(playlistId: String, tracks: List<Track>) {
+        if (playlistCacheJob?.isActive == true) {
+            _message.value = "已有歌单正在离线缓存，请先等待或取消"
+            return
+        }
+        val targets = tracks.filter {
+            !LocalMusicScanner.isLocalTrack(it) && !offlineCacheManager.isCached(it.id)
+        }
+        if (targets.isEmpty()) {
+            _message.value = "该歌单中的线上曲目已全部离线缓存"
+            return
+        }
+        playlistCacheJob = viewModelScope.launch {
+            var ok = 0
+            var fail = 0
+            _playlistCacheProgress.value = PlaylistCacheProgress(playlistId, 0, targets.size)
+            try {
+                targets.forEachIndexed { index, t ->
+                    _playlistCacheProgress.value = PlaylistCacheProgress(playlistId, index, targets.size)
+                    val r = offlineCacheManager.download(t)
+                    if (r.isSuccess) ok++ else fail++
+                }
+                _message.value = if (fail == 0) "歌单离线缓存完成：$ok 首" else "歌单离线缓存完成：$ok 首成功，$fail 首失败"
+            } finally {
+                _playlistCacheProgress.value = null
+            }
+        }
+    }
+
+    fun cancelPlaylistCache() {
+        playlistCacheJob?.cancel()
+        playlistCacheJob = null
+        _playlistCacheProgress.value = null
+        _message.value = "已取消整单离线缓存"
+    }
 
     override fun onCleared() {
         player.release()
