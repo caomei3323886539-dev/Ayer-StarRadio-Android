@@ -1,6 +1,6 @@
 # 星音电台 · Ayer Star Radio (Android)
 
-独立原生 Android 客户端，基于 Kotlin + Jetpack Compose + AndroidX Media3 (ExoPlayer) 构建，对接线上静态曲库 `https://caomei3323886539-dev.github.io/Ayer-StarRadio/data/tracks.json`。
+独立原生 Android 客户端，基于 Kotlin + Jetpack Compose + AndroidX Media3 (ExoPlayer) 构建，对接线上静态曲库 `data/tracks.json`。曲库、封面与音频通过国内友好的多 CDN（Fastly / Gcore / jsDelivr / gh-proxy，GitHub Pages 兜底）自动优选与故障转移加载。
 
 - 包名：`com.ayer.starradio`
 - 版本：`1.2.0-beta1`（versionCode 11）

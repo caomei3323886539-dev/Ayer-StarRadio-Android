@@ -395,7 +395,7 @@ fun SettingsScreen(
         item {
             SettingsCard(title = "关于星音电台") {
                 InfoRow("应用版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                InfoRow("数据来源", "caomei3323886539-dev.github.io/Ayer-StarRadio")
+                InfoRow("数据来源", "多 CDN 自动优选（jsDelivr / gh-proxy / GitHub Pages）")
                 InfoRow("播放引擎", "AndroidX Media3 ExoPlayer + 原生桌面微件")
             }
         }
