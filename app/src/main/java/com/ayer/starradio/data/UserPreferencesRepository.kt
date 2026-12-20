@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
@@ -34,6 +35,8 @@ data class UserPreferences(
     val history: List<HistoryEntry> = emptyList(),
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModePref = RepeatModePref.OFF,
+    /** 按曲目保存的歌词时间偏移（毫秒）：正值=歌词提前，负值=歌词延后。 */
+    val lyricOffsetsMs: Map<String, Long> = emptyMap(),
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -47,11 +50,13 @@ class UserPreferencesRepository(private val context: Context) {
         private val KEY_HISTORY = stringPreferencesKey("history_json")
         private val KEY_SHUFFLE = booleanPreferencesKey("shuffle_enabled")
         private val KEY_REPEAT = stringPreferencesKey("repeat_mode")
+        private val KEY_LYRIC_OFFSETS = stringPreferencesKey("lyric_offsets_json")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val stringList = ListSerializer(String.serializer())
     private val historyList = ListSerializer(HistoryEntry.serializer())
+    private val offsetMap = MapSerializer(String.serializer(), Long.serializer())
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { p ->
         UserPreferences(
@@ -62,6 +67,7 @@ class UserPreferencesRepository(private val context: Context) {
             history = p[KEY_HISTORY]?.let { runCatching { json.decodeFromString(historyList, it) }.getOrNull() } ?: emptyList(),
             shuffleEnabled = p[KEY_SHUFFLE] ?: false,
             repeatMode = runCatching { RepeatModePref.valueOf(p[KEY_REPEAT] ?: "OFF") }.getOrDefault(RepeatModePref.OFF),
+            lyricOffsetsMs = p[KEY_LYRIC_OFFSETS]?.let { runCatching { json.decodeFromString(offsetMap, it) }.getOrNull() } ?: emptyMap(),
         )
     }
 
@@ -110,5 +116,22 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setRepeatMode(mode: RepeatModePref) {
         context.dataStore.edit { it[KEY_REPEAT] = mode.name }
+    }
+
+    suspend fun adjustLyricOffset(trackId: String, deltaMs: Long) {
+        context.dataStore.edit { p ->
+            val cur = p[KEY_LYRIC_OFFSETS]?.let { runCatching { json.decodeFromString(offsetMap, it) }.getOrNull() }?.toMutableMap() ?: mutableMapOf()
+            val next = ((cur[trackId] ?: 0L) + deltaMs).coerceIn(-30_000L, 30_000L)
+            if (next == 0L) cur.remove(trackId) else cur[trackId] = next
+            p[KEY_LYRIC_OFFSETS] = json.encodeToString(offsetMap, cur)
+        }
+    }
+
+    suspend fun resetLyricOffset(trackId: String) {
+        context.dataStore.edit { p ->
+            val cur = p[KEY_LYRIC_OFFSETS]?.let { runCatching { json.decodeFromString(offsetMap, it) }.getOrNull() }?.toMutableMap() ?: return@edit
+            cur.remove(trackId)
+            p[KEY_LYRIC_OFFSETS] = json.encodeToString(offsetMap, cur)
+        }
     }
 }

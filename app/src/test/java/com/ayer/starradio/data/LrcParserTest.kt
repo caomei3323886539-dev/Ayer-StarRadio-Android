@@ -97,4 +97,11 @@ class LrcParserTest {
         val star = LrcParser.parse(realSample)
         assertEquals(2, LrcParser.currentIndex(star, 34_760L + 250L))
     }
+
+    @Test fun `positive per-track lyricOffsetMs advances late LRC timestamps`() {
+        val lines = LrcParser.parse("[00:19.30]ラララ……\n[00:35.00]夕暮れに染まる / 染上夕阳的色彩\n[00:40.71]小さな帰り道 / 那条小小的归途")
+        val posMs = 31_500L
+        assertEquals(0, LrcParser.currentIndex(lines, posMs + 250L))
+        assertEquals(1, LrcParser.currentIndex(lines, posMs + 250L + 3_500L))
+    }
 }

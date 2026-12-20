@@ -299,6 +299,9 @@ private fun StarRadioScaffold(
             NowPlayingSheet(
                 state = playback,
                 lyrics = lyrics,
+                lyricOffsetMs = current?.let { prefs.lyricOffsetsMs[it.id] } ?: 0L,
+                onAdjustLyricOffset = { delta -> current?.let { vm.adjustLyricOffset(it.id, delta) } },
+                onResetLyricOffset = { current?.let { vm.resetLyricOffset(it.id) } },
                 isFavorite = current != null && current.id in prefs.favoriteIds,
                 progress = { nowPlayingProgress.value },
                 containerHeightPx = containerHeightPx,

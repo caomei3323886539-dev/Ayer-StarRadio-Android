@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,10 +50,9 @@ private val UnifiedSplashBlue = Color(0xFF1B66EE)
 
 /**
  * 与 Android 12+ 系统启动层无缝合一的网易云风格品牌启动页：
- * - 底色首帧即与 @color/splash_bg (#1B66EE) 完全一致，图标精准锚定在屏幕正中心，零跳变；
- * - 常态主题：仅柔和浮现微弱星光径向光晕与品牌标题/落款；
- * - 斯蕾缇娅主题：从 #1B66EE 平滑交叉淡入（260ms）到斯蕾缇娅紫罗兰渐变与专属图标，绝不硬切；
- * - 总时长约 1.05s，随后 280ms 缓出淡出进入主页。
+ * - 首帧先等待 2 个真实渲染帧（让冷启动底层主页组合与布局峰值过去），再执行 420ms 柔和淡入上浮，
+ *   避免冷启动主线程卡顿吞掉动画帧而产生“突然蹦出”感；
+ * - 停留 750ms 后，执行 380ms 缓出淡出 + 1.0 → 1.03 微缩放，完整播完后才卸载。
  */
 @Composable
 fun SplashOverlay(
@@ -65,6 +65,7 @@ fun SplashOverlay(
     val textAlpha = remember { Animatable(0f) }
     val textOffsetDp = remember { Animatable(10f) }
     val exitAlpha = remember { Animatable(1f) }
+    val exitScale = remember { Animatable(1.0f) }
     val blockThrough = remember { MutableInteractionSource() }
 
     LaunchedEffect(Unit) {
@@ -74,14 +75,24 @@ fun SplashOverlay(
             }
             ready = true
         }
+        // 等 2 个渲染帧，避开冷启动首帧主线程布局峰值，让淡入动画真正丝滑可见
+        withFrameNanos { }
+        withFrameNanos { }
+
         val introJob = launch {
-            launch { ambientAlpha.animateTo(1f, tween(340, easing = FastOutSlowInEasing)) }
-            launch { textAlpha.animateTo(1f, tween(280, easing = FastOutSlowInEasing)) }
-            launch { textOffsetDp.animateTo(0f, tween(280, easing = FastOutSlowInEasing)) }
+            launch { ambientAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
+            launch { textAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
+            launch { textOffsetDp.animateTo(0f, tween(420, easing = FastOutSlowInEasing)) }
         }
-        delay(1050L)
         introJob.join()
-        exitAlpha.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
+
+        delay(750L)
+
+        val exitJob = launch {
+            launch { exitAlpha.animateTo(0f, tween(380, easing = FastOutSlowInEasing)) }
+            launch { exitScale.animateTo(1.03f, tween(380, easing = FastOutSlowInEasing)) }
+        }
+        exitJob.join()
         onFinished()
     }
 
@@ -100,11 +111,15 @@ fun SplashOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = exitAlpha.value }
+            .graphicsLayer {
+                alpha = exitAlpha.value
+                val s = exitScale.value
+                scaleX = s
+                scaleY = s
+            }
             .background(UnifiedSplashBlue)
             .clickable(interactionSource = blockThrough, indication = null, onClick = {}),
     ) {
-        // 斯蕾缇娅主题：从统一蓝底平滑交叉淡入紫罗兰渐变，杜绝硬切
         if (isSletia) {
             Box(
                 Modifier
@@ -113,7 +128,6 @@ fun SplashOverlay(
                     .background(sletiaBrush),
             )
         } else {
-            // 常态主题：在 #1B66EE 底色上柔和浮现一点星光径向光晕
             Box(
                 Modifier
                     .align(Alignment.Center)
@@ -123,7 +137,7 @@ fun SplashOverlay(
             )
         }
 
-        // 居中图标：精准锚定屏幕正中心，与系统启动层图标位置一致
+        // 居中图标：精准锚定屏幕正中心，与系统启动层位置一致
         Box(
             modifier = Modifier.align(Alignment.Center),
             contentAlignment = Alignment.Center,
@@ -131,7 +145,7 @@ fun SplashOverlay(
             if (isSletia) {
                 Box(
                     Modifier
-                        .size(164.dp)
+                        .size(172.dp)
                         .graphicsLayer { alpha = ambientAlpha.value }
                         .background(sletiaAmbientGlow, CircleShape),
                 )
@@ -140,64 +154,62 @@ fun SplashOverlay(
                 painter = painterResource(R.drawable.icon_preview_default),
                 contentDescription = "星音电台",
                 modifier = Modifier
-                    .size(104.dp)
-                    .shadow(18.dp, RoundedCornerShape(26.dp))
-                    .clip(RoundedCornerShape(26.dp)),
+                    .size(112.dp)
+                    .shadow(18.dp, RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(28.dp)),
             )
             if (isSletia) {
                 Image(
                     painter = painterResource(R.drawable.icon_preview_sletia),
                     contentDescription = "星音电台 · 斯蕾缇娅主题",
                     modifier = Modifier
-                        .size(104.dp)
+                        .size(112.dp)
                         .graphicsLayer { alpha = ambientAlpha.value }
-                        .clip(RoundedCornerShape(26.dp)),
+                        .clip(RoundedCornerShape(28.dp)),
                 )
             }
         }
 
-        // 标题与副标题位于居中图标下方，柔和淡入上浮
-        if (ready) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(y = 92.dp)
-                    .graphicsLayer {
-                        alpha = textAlpha.value
-                        translationY = textOffsetDp.value.dp.toPx()
-                    },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "星音电台",
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = subtitle,
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.8.sp,
-                )
-            }
-
-            // 底部极简品牌落款
+        // 标题与副标题位于居中图标下方，纯 graphicsLayer 柔和淡入上浮
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(y = 98.dp)
+                .graphicsLayer {
+                    alpha = textAlpha.value
+                    translationY = textOffsetDp.value.dp.toPx()
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(
-                text = "AYER CONTINENT · STAR RADIO",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 11.sp,
+                text = "星音电台",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                letterSpacing = 2.2.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 26.dp)
-                    .graphicsLayer { alpha = textAlpha.value },
+                letterSpacing = 0.8.sp,
             )
         }
+
+        // 底部极简品牌落款
+        Text(
+            text = "AYER CONTINENT · STAR RADIO",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 2.2.sp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 26.dp)
+                .graphicsLayer { alpha = textAlpha.value },
+        )
     }
 }

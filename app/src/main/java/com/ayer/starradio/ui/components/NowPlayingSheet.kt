@@ -152,6 +152,9 @@ private fun Modifier.dragToDismiss(
 fun NowPlayingSheet(
     state: PlaybackUiState,
     lyrics: LyricsUiState,
+    lyricOffsetMs: Long,
+    onAdjustLyricOffset: (Long) -> Unit,
+    onResetLyricOffset: () -> Unit,
     isFavorite: Boolean,
     progress: () -> Float,
     containerHeightPx: Float,
@@ -290,8 +293,11 @@ fun NowPlayingSheet(
                     LyricsPanel(
                         lyrics = lyrics,
                         positionMs = state.positionMs,
+                        lyricOffsetMs = lyricOffsetMs,
                         hasLyrics = track.hasLyrics,
                         onSeek = onSeek,
+                        onAdjustOffset = onAdjustLyricOffset,
+                        onResetOffset = onResetLyricOffset,
                         activeTranslation = npc.activeTranslation,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -496,8 +502,11 @@ private fun AppleMusicSeekSection(state: PlaybackUiState, onSeek: (Long) -> Unit
 fun LyricsPanel(
     lyrics: LyricsUiState,
     positionMs: Long,
+    lyricOffsetMs: Long,
     hasLyrics: Boolean,
     onSeek: (Long) -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
     activeTranslation: Color,
     modifier: Modifier = Modifier,
 ) {
@@ -505,17 +514,83 @@ fun LyricsPanel(
         when {
             lyrics.loading -> CircularProgressIndicator(color = Color.White)
             !hasLyrics || lyrics.lines.isEmpty() -> Text("这首歌暂无同步歌词", color = Color.White.copy(alpha = 0.75f), fontSize = 16.sp)
-            else -> SyncedLyrics(lines = lyrics.lines, positionMs = positionMs, onSeek = onSeek, translationColor = activeTranslation)
+            else -> {
+                SyncedLyrics(
+                    lines = lyrics.lines,
+                    positionMs = positionMs,
+                    lyricOffsetMs = lyricOffsetMs,
+                    onSeek = onSeek,
+                    translationColor = activeTranslation,
+                )
+                LyricOffsetBar(
+                    offsetMs = lyricOffsetMs,
+                    onAdjust = onAdjustOffset,
+                    onReset = onResetOffset,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long) -> Unit, translationColor: Color) {
+private fun LyricOffsetBar(
+    offsetMs: Long,
+    onAdjust: (Long) -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = when {
+        offsetMs > 0L -> "提前 +" + String.format("%.1fs", offsetMs / 1000.0)
+        offsetMs < 0L -> "延后 " + String.format("%.1fs", offsetMs / 1000.0)
+        else -> "歌词同步"
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.34f))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            "延后 -0.5s",
+            color = Color.White.copy(alpha = 0.82f),
+            fontSize = 11.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable { onAdjust(-500L) }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+        Text(
+            label,
+            color = if (offsetMs != 0L) Color.White else Color.White.copy(alpha = 0.72f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (offsetMs != 0L) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                .clickable(onClick = onReset)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+        Text(
+            "提前 +0.5s",
+            color = Color.White.copy(alpha = 0.82f),
+            fontSize = 11.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable { onAdjust(500L) }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, lyricOffsetMs: Long, onSeek: (Long) -> Unit, translationColor: Color) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    // +250ms 视觉提前量，抵消音频管线与高亮/滚动动画延迟，让歌词卡在开口节拍上
-    val current = LrcParser.currentIndex(lines, positionMs + 250L)
+    // +250ms 默认视觉提前量 + 按曲目保存的用户微调偏移（正值=提前，负值=延后）
+    val current = LrcParser.currentIndex(lines, (positionMs + 250L + lyricOffsetMs).coerceAtLeast(0L))
 
     // 区分“用户手指手动拖动”与“animateScrollToItem 自身引起的滚动”，避免自锁
     var isUserDragging by remember { mutableStateOf(false) }
