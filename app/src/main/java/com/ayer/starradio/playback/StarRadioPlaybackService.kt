@@ -39,8 +39,13 @@ class StarRadioPlaybackService : MediaSessionService() {
         super.onCreate()
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            StarRadioPlaybackCache.dataSourceFactory(this),
+            extractorsFactory,
+        ).setLoadErrorHandlingPolicy(StarRadioPlaybackCache.loadErrorHandlingPolicy())
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this, extractorsFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(StarRadioPlaybackCache.loadControl())
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

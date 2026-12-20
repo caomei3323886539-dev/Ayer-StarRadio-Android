@@ -388,7 +388,7 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("从 GitHub Releases 获取最新版本；启动时会静默检查一次，发现新版本时展示更新日志。", color = palette.onBackgroundMuted, fontSize = 11.sp)
+                Text("从 GitHub Releases 获取最新版本；国内网络会自动尝试 HTTPS 镜像。启动时会静默检查一次，发现新版本后可在应用内下载、校验并安装。", color = palette.onBackgroundMuted, fontSize = 11.sp)
             }
         }
 

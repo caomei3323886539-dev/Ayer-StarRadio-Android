@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.ayer.starradio.StarRadioApplication
 import android.os.SystemClock
 import com.ayer.starradio.BuildConfig
+import com.ayer.starradio.data.ApkDownloadProgress
+import com.ayer.starradio.data.ApkUpdateInstaller
 import com.ayer.starradio.data.AppUpdateChecker
 import com.ayer.starradio.data.BackupCodec
 import com.ayer.starradio.data.ReleaseInfo
@@ -94,12 +96,18 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
     private var sleepTicker: Job? = null
 
     // ---- 检查更新 ----
-    private val updateChecker = AppUpdateChecker(BuildConfig.VERSION_NAME)
+    private val updateChecker = AppUpdateChecker(BuildConfig.VERSION_NAME, context = app)
+    private val apkInstaller = ApkUpdateInstaller(app)
     private val _updateChecking = MutableStateFlow(false)
     val updateChecking: StateFlow<Boolean> = _updateChecking.asStateFlow()
     private val _updateDialog = MutableStateFlow<ReleaseInfo?>(null)
     /** 非空时展示更新日志弹窗 */
     val updateDialog: StateFlow<ReleaseInfo?> = _updateDialog.asStateFlow()
+    private val _updateDownloading = MutableStateFlow(false)
+    val updateDownloading: StateFlow<Boolean> = _updateDownloading.asStateFlow()
+    private val _updateDownloadProgress = MutableStateFlow(0f)
+    val updateDownloadProgress: StateFlow<Float> = _updateDownloadProgress.asStateFlow()
+    private var updateDownloadJob: Job? = null
 
     // ---- 整单离线缓存 ----
     data class PlaylistCacheProgress(val playlistId: String, val done: Int, val total: Int)
@@ -388,7 +396,44 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun dismissUpdateDialog() { _updateDialog.value = null }
+    fun dismissUpdateDialog() {
+        if (_updateDownloading.value) return
+        _updateDialog.value = null
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = _updateDialog.value ?: return
+        if (release.apkUrl.isNullOrBlank()) {
+            _message.value = "该版本没有可校验的 APK 直链，请稍后重试"
+            return
+        }
+        if (_updateDownloading.value) return
+        updateDownloadJob = viewModelScope.launch {
+            _updateDownloading.value = true
+            _updateDownloadProgress.value = 0f
+            val result = apkInstaller.downloadAndVerify(release) { progress: ApkDownloadProgress ->
+                _updateDownloadProgress.value = progress.fraction
+            }
+            _updateDownloading.value = false
+            result.onSuccess { apk ->
+                if (!apkInstaller.canRequestInstall()) {
+                    runCatching { appCtx.startActivity(apkInstaller.unknownSourcesIntent()) }
+                    _message.value = "请允许安装未知应用后，再次点击下载安装"
+                    return@onSuccess
+                }
+                runCatching { appCtx.startActivity(apkInstaller.installIntent(apk)) }
+                    .onSuccess {
+                        _updateDialog.value = null
+                        _message.value = "安装包校验通过，请确认系统安装"
+                    }
+                    .onFailure { e ->
+                        _message.value = "无法打开安装器：${e.message ?: "未知错误"}"
+                    }
+            }.onFailure { e ->
+                _message.value = "更新下载失败：${e.message ?: "网络异常"}"
+            }
+        }
+    }
 
     // ---- 睡眠定时 ----
 
