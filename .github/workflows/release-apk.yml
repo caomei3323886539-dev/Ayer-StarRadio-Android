@@ -1,0 +1,59 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Run unit tests & build release APK
+        run: gradle testDebugUnitTest assembleRelease --stacktrace
+
+      - name: Prepare release APK artifact
+        id: pkg
+        shell: bash
+        run: |
+          VERSION_TAG="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            VERSION_TAG=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
+          fi
+          OUT_NAME="Ayer-StarRadio-Android-${VERSION_TAG}.apk"
+          mkdir -p release-out
+          cp app/build/outputs/apk/release/app-release.apk "release-out/${OUT_NAME}"
+          echo "apk_path=release-out/${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${OUT_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.apk_name }}
+          path: ${{ steps.pkg.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.pkg.outputs.apk_path }}
+          generate_release_notes: true

@@ -4,17 +4,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,12 +29,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
@@ -58,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,88 +77,105 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ayer.starradio.data.LocalMusicScanner
 import com.ayer.starradio.data.LrcParser
 import com.ayer.starradio.data.LyricLine
+import com.ayer.starradio.data.PlayerVisualMode
 import com.ayer.starradio.data.ThemeSkin
 import com.ayer.starradio.playback.PlaybackUiState
 import com.ayer.starradio.playback.RepeatMode
 import com.ayer.starradio.ui.LyricsUiState
 import com.ayer.starradio.ui.theme.StarTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-/** 正在播放 / 歌词页专用的深色氛围配色：无论应用是浅色还是深色主题，这里始终保持深色高对比。 */
+/**
+ * 正在播放页专用高对比度配色：
+ * 无论常态还是斯蕾缇娅主题，全屏播放页都采用深色高饱和氛围遮罩 + 纯白前景文字 + 封面主色流光，
+ * 避免浅色主题下出现白底白字或封面发白过曝。
+ */
 private data class NowPlayingColors(
+    val base: Color,
     val scrimTop: Color,
     val scrimMid: Color,
     val scrimBottom: Color,
-    val base: Color,
     val glow: Color,
     val activeAccent: Color,
     val activeTranslation: Color,
-    val playGlyph: Color,
     val favorite: Color,
+    val playGlyph: Color,
 )
 
 private val DefaultNowPlayingColors = NowPlayingColors(
-    scrimTop = Color(0xFF101E38).copy(alpha = 0.68f),
-    scrimMid = Color(0xFF0C172E).copy(alpha = 0.78f),
-    scrimBottom = Color(0xFF081124).copy(alpha = 0.88f),
-    base = Color(0xFF081124),
-    glow = Color(0xFF5AA9FF).copy(alpha = 0.16f),
-    activeAccent = Color(0xFF7CC4FF),
-    activeTranslation = Color(0xFFAAD4FF),
-    playGlyph = Color(0xFF0D1B36),
-    favorite = Color(0xFFFF6B81),
+    base = Color(0xFF0A1426),
+    scrimTop = Color(0xA6071124),
+    scrimMid = Color(0xBF0B1830),
+    scrimBottom = Color(0xE8060E1F),
+    glow = Color(0x305EA2FF),
+    activeAccent = Color(0xFF7EC8FF),
+    activeTranslation = Color(0xFFD0EAFF),
+    favorite = Color(0xFFFF6B8A),
+    playGlyph = Color(0xFF0B1730),
 )
 
 private val SletiaNowPlayingColors = NowPlayingColors(
-    scrimTop = Color(0xFF21153D).copy(alpha = 0.68f),
-    scrimMid = Color(0xFF180F30).copy(alpha = 0.78f),
-    scrimBottom = Color(0xFF100922).copy(alpha = 0.88f),
-    base = Color(0xFF100922),
-    glow = Color(0xFFB0A8F1).copy(alpha = 0.18f),
-    activeAccent = Color(0xFFCBB8FF),
-    activeTranslation = Color(0xFFD8C7FF),
-    playGlyph = Color(0xFF1D1238),
-    favorite = Color(0xFFFF5C7A),
+    base = Color(0xFF140B29),
+    scrimTop = Color(0xAD1A0E36),
+    scrimMid = Color(0xC4201242),
+    scrimBottom = Color(0xED120826),
+    glow = Color(0x38C7B4FF),
+    activeAccent = Color(0xFFE0D1FF),
+    activeTranslation = Color(0xFFFFC2D0),
+    favorite = Color(0xFFFF5C7C),
+    playGlyph = Color(0xFF231144),
 )
 
-private val InactiveControl = Color.White.copy(alpha = 0.72f)
+private val InactiveControl = Color.White.copy(alpha = 0.62f)
 
 private fun Modifier.dragToDismiss(
     onDragDelta: (Float) -> Unit,
     onDragEnd: (Float) -> Unit,
     onDragCancel: () -> Unit,
 ): Modifier = pointerInput(Unit) {
-    val tracker = VelocityTracker()
+    val velocity = VelocityTracker()
     detectVerticalDragGestures(
-        onDragStart = { tracker.resetTracking() },
+        onDragStart = { velocity.resetTracking() },
         onVerticalDrag = { change, dragAmount ->
-            tracker.addPosition(change.uptimeMillis, change.position)
             change.consume()
+            velocity.addPosition(change.uptimeMillis, change.position)
             onDragDelta(dragAmount)
         },
-        onDragEnd = { onDragEnd(tracker.calculateVelocity().y) },
+        onDragEnd = { onDragEnd(velocity.calculateVelocity().y) },
         onDragCancel = onDragCancel,
     )
 }
 
-/** 窗口内全屏正在播放页（Apple Music / iOS 风格弹性覆层，支持下拉跟手收起）。 */
+/**
+ * 全屏正在播放页：
+ * - 封面 / 黑胶唱片 / 歌词一键切换，播放视图模式持久化；
+ * - 预模糊 64×64 封面缓存 + 封面主色流光平滑过渡，零逐帧 GPU 模糊；
+ * - 支持直接收藏、加入自定义歌单、单曲离线缓存与播放队列切换。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingSheet(
     state: PlaybackUiState,
     lyrics: LyricsUiState,
+    visualMode: PlayerVisualMode,
     isFavorite: Boolean,
+    isOfflineCached: Boolean,
+    isDownloading: Boolean,
     progress: () -> Float,
     containerHeightPx: Float,
     onDragDelta: (Float) -> Unit,
     onDragEnd: (Float) -> Unit,
     onDragCancel: () -> Unit,
     onDismiss: () -> Unit,
+    onSelectVisualMode: (PlayerVisualMode) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onNext: () -> Unit,
@@ -166,6 +183,8 @@ fun NowPlayingSheet(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onToggleOfflineCache: () -> Unit,
     onPlayQueueItem: (Int) -> Unit,
 ) {
     val track = state.currentTrack ?: return
@@ -175,6 +194,28 @@ fun NowPlayingSheet(
     var showQueue by rememberSaveable { mutableStateOf(false) }
     val blockThrough = remember { MutableInteractionSource() }
     val sheetShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
+    val isLocal = LocalMusicScanner.isLocalTrack(track)
+
+    // 预模糊 64×64 缓存图 + 封面提取主色/点缀色
+    val backdropContext = LocalContext.current
+    val coverUrl = track.coverUrl
+    var backdrop by remember(coverUrl) { mutableStateOf(BlurredBackdropCache.peekBackdrop(coverUrl)) }
+    LaunchedEffect(coverUrl) {
+        if (backdrop == null && !coverUrl.isNullOrBlank()) {
+            backdrop = BlurredBackdropCache.getBackdrop(backdropContext, coverUrl)
+        }
+    }
+
+    val auraPrimary by animateColorAsState(
+        targetValue = backdrop?.primaryColor ?: npc.base,
+        animationSpec = tween(480),
+        label = "auraPrimary",
+    )
+    val auraAccent by animateColorAsState(
+        targetValue = backdrop?.accentColor ?: npc.activeAccent,
+        animationSpec = tween(480),
+        label = "auraAccent",
+    )
 
     Box(
         Modifier
@@ -189,17 +230,8 @@ fun NowPlayingSheet(
             .background(npc.base)
             .clickable(interactionSource = blockThrough, indication = null, onClick = {}),
     ) {
-        // 氛围背景：放大的封面 + Liquid Glass 模糊/折射（保留每首歌封面的色调）
-        // 预模糊的 64×64 缓存图拉伸铺满：动画期间零 GPU 模糊、零背景“弹出”
-        val backdropContext = LocalContext.current
-        val coverUrl = track.coverUrl
-        var backdrop by remember(coverUrl) { mutableStateOf(BlurredBackdropCache.peek(coverUrl)) }
-        LaunchedEffect(coverUrl) {
-            if (backdrop == null && !coverUrl.isNullOrBlank()) {
-                backdrop = BlurredBackdropCache.get(backdropContext, coverUrl)
-            }
-        }
-        val blurred = backdrop
+        // 1. 预模糊 64×64 封面拉伸铺满（零逐帧模糊开销）
+        val blurred = backdrop?.bitmap
         if (blurred != null) {
             Image(
                 bitmap = blurred,
@@ -209,16 +241,26 @@ fun NowPlayingSheet(
                 modifier = Modifier.fillMaxSize().scale(1.15f),
             )
         }
-        // 深色高饱和渐变遮罩：即使封面很亮也不会过曝
+        // 2. 封面主色流光渐变层（随切歌平滑过渡）
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0.0f to auraPrimary.copy(alpha = 0.56f),
+                    0.48f to auraAccent.copy(alpha = 0.24f),
+                    1.0f to npc.base.copy(alpha = 0.78f),
+                ),
+            ),
+        )
+        // 3. 深色压暗保护遮罩：保证白色文字与控件在任何亮色封面下都清晰高对比
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(listOf(npc.scrimTop, npc.scrimMid, npc.scrimBottom)),
             ),
         )
-        // 顶部轻微环境光
+        // 4. 顶部轻柔流光点缀
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(0f to npc.glow, 0.45f to Color.Transparent),
+                Brush.verticalGradient(0f to auraAccent.copy(alpha = 0.22f), 0.42f to Color.Transparent),
             ),
         )
 
@@ -229,7 +271,7 @@ fun NowPlayingSheet(
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 顶部拖拽手柄 + 标题栏：无论封面还是歌词模式，都支持向下拖动收起
+            // 顶部拖拽手柄 + 视图切换胶囊（封面 / 黑胶）+ 歌词切换按钮
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -251,25 +293,32 @@ fun NowPlayingSheet(
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "收起", tint = Color.White, modifier = Modifier.size(32.dp))
                     }
-                    Text(
-                        if (showLyrics) "歌词" else "正在播放",
-                        color = Color.White.copy(alpha = 0.9f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        VisualModePill(
+                            visualMode = visualMode,
+                            showLyrics = showLyrics,
+                            activeAccent = npc.activeAccent,
+                            onSelectCover = {
+                                showLyrics = false
+                                onSelectVisualMode(PlayerVisualMode.COVER)
+                            },
+                            onSelectVinyl = {
+                                showLyrics = false
+                                onSelectVisualMode(PlayerVisualMode.VINYL)
+                            },
+                        )
+                    }
                     Box(
                         Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .then(if (showLyrics) Modifier.background(npc.activeAccent.copy(alpha = 0.22f)) else Modifier)
+                            .then(if (showLyrics) Modifier.background(npc.activeAccent.copy(alpha = 0.24f)) else Modifier)
                             .clickable { showLyrics = !showLyrics },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Rounded.Lyrics,
-                            contentDescription = if (showLyrics) "显示封面" else "歌词",
+                            contentDescription = if (showLyrics) "返回封面" else "歌词",
                             tint = if (showLyrics) npc.activeAccent else Color.White,
                         )
                     }
@@ -278,7 +327,7 @@ fun NowPlayingSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // 封面模式支持直接下滑收起；歌词模式把纵向手势完全让给 LazyColumn 滚动
+            // 视觉区：方形封面 / 黑胶唱片 / 同步歌词
             Box(
                 Modifier
                     .weight(1f)
@@ -286,37 +335,56 @@ fun NowPlayingSheet(
                     .then(if (!showLyrics) Modifier.dragToDismiss(onDragDelta, onDragEnd, onDragCancel) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                if (showLyrics) {
-                    LyricsPanel(
-                        lyrics = lyrics,
-                        positionMs = state.positionMs,
-                        hasLyrics = track.hasLyrics,
-                        onSeek = onSeek,
-                        activeTranslation = npc.activeTranslation,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    CoverArt(
-                        track.coverUrl,
-                        Modifier
-                            .fillMaxWidth(0.92f)
-                            .aspectRatio(1f)
-                            .graphicsLayer {
-                                // 纯 GPU 变换：随展开进度 0.88 → 1.0 放大，并轻微上移归位
-                                val p = progress().coerceIn(0f, 1f)
-                                val s = 0.88f + 0.12f * p
-                                scaleX = s
-                                scaleY = s
-                                translationY = (1f - p) * 24.dp.toPx()
-                            }
-                            .shadow(28.dp, RoundedCornerShape(24.dp)),
-                        corner = 24.dp,
-                    )
+                when {
+                    showLyrics -> {
+                        LyricsPanel(
+                            lyrics = lyrics,
+                            positionMs = state.positionMs,
+                            hasLyrics = track.hasLyrics,
+                            onSeek = onSeek,
+                            activeTranslation = npc.activeTranslation,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    visualMode == PlayerVisualMode.VINYL -> {
+                        VinylTurntable(
+                            coverUrl = track.coverUrl,
+                            isPlaying = state.isPlaying,
+                            accentColor = auraAccent,
+                            modifier = Modifier
+                                .fillMaxWidth(0.94f)
+                                .graphicsLayer {
+                                    val p = progress().coerceIn(0f, 1f)
+                                    val s = 0.88f + 0.12f * p
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = (1f - p) * 24.dp.toPx()
+                                },
+                        )
+                    }
+                    else -> {
+                        CoverArt(
+                            track.coverUrl,
+                            Modifier
+                                .fillMaxWidth(0.92f)
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    val p = progress().coerceIn(0f, 1f)
+                                    val s = 0.88f + 0.12f * p
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = (1f - p) * 24.dp.toPx()
+                                }
+                                .shadow(28.dp, RoundedCornerShape(24.dp)),
+                            corner = 24.dp,
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
 
+            // 歌名 + 快捷操作（加入歌单 / 离线缓存 / 收藏）
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -325,12 +393,24 @@ fun NowPlayingSheet(
                         color = Color.White.copy(alpha = 0.74f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (!isLocal) {
+                    IconButton(onClick = onToggleOfflineCache, enabled = !isDownloading) {
+                        when {
+                            isDownloading -> CircularProgressIndicator(Modifier.size(20.dp), color = npc.activeAccent, strokeWidth = 2.2.dp)
+                            isOfflineCached -> Icon(Icons.Rounded.OfflinePin, contentDescription = "已离线缓存（点击删除）", tint = npc.activeAccent, modifier = Modifier.size(25.dp))
+                            else -> Icon(Icons.Rounded.DownloadForOffline, contentDescription = "离线缓存", tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(25.dp))
+                        }
+                    }
+                }
+                IconButton(onClick = onAddToPlaylist) {
+                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "加入歌单", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(26.dp))
+                }
                 IconButton(onClick = onToggleFavorite) {
                     Icon(
                         if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = if (isFavorite) "取消收藏" else "收藏",
                         tint = if (isFavorite) npc.favorite else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }
@@ -354,7 +434,6 @@ fun NowPlayingSheet(
                 IconButton(onClick = onPrev) {
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = Color.White, modifier = Modifier.size(42.dp))
                 }
-                // 纯白圆 + 深色图标：在深色氛围背景上对比最强，杜绝白底白图标
                 Box(
                     Modifier
                         .size(76.dp)
@@ -403,7 +482,7 @@ fun NowPlayingSheet(
                     .clickable { showQueue = true }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 
@@ -437,6 +516,49 @@ fun NowPlayingSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VisualModePill(
+    visualMode: PlayerVisualMode,
+    showLyrics: Boolean,
+    activeAccent: Color,
+    onSelectCover: () -> Unit,
+    onSelectVinyl: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.12f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val coverActive = !showLyrics && visualMode == PlayerVisualMode.COVER
+        val vinylActive = !showLyrics && visualMode == PlayerVisualMode.VINYL
+        Text(
+            "封面",
+            color = if (coverActive) Color.White else Color.White.copy(alpha = 0.68f),
+            fontSize = 12.sp,
+            fontWeight = if (coverActive) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (coverActive) activeAccent.copy(alpha = 0.34f) else Color.Transparent)
+                .clickable(onClick = onSelectCover)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+        Text(
+            "黑胶",
+            color = if (vinylActive) Color.White else Color.White.copy(alpha = 0.68f),
+            fontSize = 12.sp,
+            fontWeight = if (vinylActive) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (vinylActive) activeAccent.copy(alpha = 0.34f) else Color.Transparent)
+                .clickable(onClick = onSelectVinyl)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
     }
 }
 
@@ -517,7 +639,6 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
     // +250ms 视觉提前量，抵消音频管线与高亮/滚动动画延迟，让歌词卡在开口节拍上
     val current = LrcParser.currentIndex(lines, positionMs + 250L)
 
-    // 区分“用户手指手动拖动”与“animateScrollToItem 自身引起的滚动”，避免自锁
     var isUserDragging by remember { mutableStateOf(false) }
     var pauseAutoScroll by remember { mutableStateOf(false) }
     var hasInitialScrolled by remember(lines) { mutableStateOf(false) }
@@ -543,7 +664,6 @@ private fun SyncedLyrics(lines: List<LyricLine>, positionMs: Long, onSeek: (Long
         }
     }
 
-    // 打开歌词页时直接定位到当前演唱行；若处于前奏则标记已初始化，首句开唱时平滑滚入
     LaunchedEffect(current, lines, isUserDragging, pauseAutoScroll) {
         if (current !in lines.indices) {
             hasInitialScrolled = true

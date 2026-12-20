@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -40,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ayer.starradio.data.CatalogState
+import com.ayer.starradio.data.OfflineAudioCacheManager
+import com.ayer.starradio.data.OfflineCacheState
 import com.ayer.starradio.data.Track
 import com.ayer.starradio.playback.PlaybackUiState
 import com.ayer.starradio.ui.components.CoverArt
@@ -51,19 +52,23 @@ import com.ayer.starradio.ui.theme.liquidGlass
 @Composable
 fun HomeScreen(
     catalog: CatalogState,
+    localTracks: List<Track>,
     playback: PlaybackUiState,
     favorites: Set<String>,
     recentIds: List<String>,
+    offlineCache: OfflineCacheState,
     contentPadding: PaddingValues,
     onPlay: (Track, List<Track>) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onToggleOfflineCache: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
     onShuffleAll: () -> Unit,
 ) {
     val palette = StarTheme.palette
     val tracks = catalog.tracks
-    val byId = remember(tracks) { tracks.associateBy { it.id } }
+    val byId = remember(tracks, localTracks) { (tracks + localTracks).associateBy { it.id } }
     val recent = remember(recentIds, byId) { recentIds.mapNotNull { byId[it] }.distinctBy { it.id } }
-    // 主推：优先最近发布的一首
     val hero = remember(tracks) { tracks.maxByOrNull { it.publishedAt.orEmpty() } ?: tracks.firstOrNull() }
     val deduped = remember(tracks) { tracks.distinctBy { it.id } }
 
@@ -127,13 +132,19 @@ fun HomeScreen(
 
         item { SectionTitle("全部曲目 · ${deduped.size}") }
         items(deduped, key = { it.id }) { t ->
+            val key = OfflineAudioCacheManager.safeTrackKey(t.id)
             TrackListItem(
                 track = t,
                 isCurrent = playback.currentTrack?.id == t.id,
                 isPlaying = playback.isPlaying,
                 isFavorite = t.id in favorites,
+                isOfflineCached = key in offlineCache.cachedIds,
+                isDownloading = key in offlineCache.downloadingIds,
                 onClick = { onPlay(t, deduped) },
                 onToggleFavorite = { onToggleFavorite(t.id) },
+                onAddToPlaylist = { onAddToPlaylist(t) },
+                onToggleOfflineCache = { onToggleOfflineCache(t) },
+                onAddToQueue = { onAddToQueue(t) },
                 modifier = Modifier.padding(horizontal = 12.dp),
             )
         }

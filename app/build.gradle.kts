@@ -13,8 +13,8 @@ android {
         applicationId = "com.ayer.starradio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.0-alpha9"
+        versionCode = 10
+        versionName = "1.1.0-beta1"
     }
 
     buildTypes {
