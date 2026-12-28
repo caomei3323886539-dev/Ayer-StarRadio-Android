@@ -36,10 +36,10 @@ data class CatalogState(
 class CatalogRepository(private val context: Context) {
 
     companion object {
-        /** 官方 GitHub Pages 源，仅作为多 CDN 列表中的兜底线路。 */
+        /** 官方 GitHub Pages 源。曲库目录同步把它作为实时线路之一，媒体文件仍把它当作 CDN 兜底。 */
         const val SITE_BASE = StarRadioMirrorRouter.OFFICIAL_BASE
         const val CATALOG_RELATIVE_PATH = StarRadioMirrorRouter.CATALOG_RELATIVE_PATH
-        val CATALOG_URL: String get() = StarRadioMirrorRouter.resolve(CATALOG_RELATIVE_PATH)
+        val CATALOG_URL: String get() = StarRadioMirrorRouter.catalogRequestUrl()
         private const val TAG = "CatalogRepository"
         private const val CACHE_FILE = "tracks_cache.json"
         private const val CACHE_META = "tracks_cache_meta.txt"
@@ -84,13 +84,17 @@ class CatalogRepository(private val context: Context) {
     }
 
     /** 联网拉取最新 tracks.json；失败时保留缓存数据并记录错误。 */
-    suspend fun refresh(): Boolean = refreshMutex.withLock {
+    suspend fun refresh(): CatalogRefreshResult = refreshMutex.withLock {
+        val previous = _state.value.catalog
         _state.value = _state.value.copy(isRefreshing = true)
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val body = httpGet(StarRadioMirrorRouter.resolve(CATALOG_RELATIVE_PATH))
+                val body = httpGet(StarRadioMirrorRouter.catalogRequestUrl())
                 val parsed = parseCatalog(body)
                 require(parsed.tracks.isNotEmpty() || _state.value.tracks.isEmpty()) { "线上曲库为空" }
+                if (CatalogFreshness.isRemoteOlder(previous, parsed)) {
+                    error("线上曲库仍是旧缓存（${parsed.tracks.size} 首），已保留本地较新的 ${previous?.tracks?.size ?: 0} 首")
+                }
                 val now = System.currentTimeMillis()
                 runCatching {
                     val tmp = File(context.filesDir, "$CACHE_FILE.tmp")
@@ -103,13 +107,15 @@ class CatalogRepository(private val context: Context) {
         }
         result.fold(
             onSuccess = { (parsed, now) ->
+                val outcome = CatalogFreshness.successResult(previous, parsed)
                 _state.value = CatalogState(catalog = parsed, isRefreshing = false, fromCache = false, lastSyncMs = now, error = null)
-                true
+                outcome
             },
             onFailure = { e ->
                 Log.w(TAG, "refresh failed", e)
-                _state.value = _state.value.copy(isRefreshing = false, error = e.message ?: "同步失败")
-                false
+                val reason = e.message ?: "同步失败"
+                _state.value = _state.value.copy(isRefreshing = false, error = reason)
+                CatalogRefreshResult.Failed(reason)
             },
         )
     }
@@ -138,8 +144,18 @@ class CatalogRepository(private val context: Context) {
     }
 
     private fun httpGet(url: String): String {
-        val req = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
-        client.newCall(req).execute().use { resp ->
+        val catalogRequest = StarRadioMirrorRouter.isCatalogUrl(url) ||
+            url.contains(CATALOG_RELATIVE_PATH)
+        val requestUrl = if (catalogRequest && !url.contains("${StarRadioMirrorRouter.CATALOG_CACHE_BUST_PARAM}=")) {
+            StarRadioMirrorRouter.catalogRequestUrl()
+        } else {
+            url
+        }
+        val builder = Request.Builder()
+            .url(requestUrl)
+            .header("Cache-Control", "no-cache")
+        if (catalogRequest) builder.header("Pragma", "no-cache")
+        client.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
             return resp.body?.string() ?: error("空响应")
         }
@@ -242,3 +258,56 @@ class CatalogRepository(private val context: Context) {
 
 /** 将相对路径解析为当前最快可用 CDN 上的绝对 URL，并改写旧的 github.io 缓存地址。 */
 fun resolveUrl(path: String): String = StarRadioMirrorRouter.resolve(path)
+
+sealed class CatalogRefreshResult {
+    data class Success(
+        val trackCount: Int,
+        val addedCount: Int,
+        val unchanged: Boolean,
+        val message: String,
+    ) : CatalogRefreshResult()
+
+    data class Failed(val reason: String) : CatalogRefreshResult()
+}
+
+/** 比较本地与线上曲库的新鲜度，并生成同步结果文案。 */
+object CatalogFreshness {
+    fun isRemoteOlder(local: Catalog?, remote: Catalog): Boolean {
+        if (local == null || local.tracks.isEmpty()) return false
+        val localAt = local.generatedAt?.trim().orEmpty()
+        val remoteAt = remote.generatedAt?.trim().orEmpty()
+        if (localAt.isNotEmpty() && remoteAt.isNotEmpty()) {
+            val cmp = remoteAt.compareTo(localAt)
+            if (cmp < 0) return true
+            if (cmp > 0) return false
+        }
+        return remote.tracks.size < local.tracks.size
+    }
+
+    fun successResult(previous: Catalog?, remote: Catalog): CatalogRefreshResult.Success {
+        val previousIds = previous?.tracks?.map { it.id }?.toSet().orEmpty()
+        val remoteIds = remote.tracks.map { it.id }.toSet()
+        val addedCount = if (previousIds.isEmpty()) 0 else (remoteIds - previousIds).size
+        val unchanged = previous != null &&
+            previous.generatedAt == remote.generatedAt &&
+            previousIds == remoteIds
+        val message = when {
+            previous == null || previous.tracks.isEmpty() ->
+                "曲库已同步（${remote.tracks.size} 首）"
+            addedCount > 0 ->
+                "曲库已同步，新增 $addedCount 首（共 ${remote.tracks.size} 首）"
+            unchanged ->
+                "曲库已是最新（${remote.tracks.size} 首）"
+            remote.tracks.size != previous.tracks.size ->
+                "曲库已同步（${remote.tracks.size} 首）"
+            else ->
+                "曲库已同步，内容已更新（${remote.tracks.size} 首）"
+        }
+        return CatalogRefreshResult.Success(
+            trackCount = remote.tracks.size,
+            addedCount = addedCount,
+            unchanged = unchanged,
+            message = message,
+        )
+    }
+}

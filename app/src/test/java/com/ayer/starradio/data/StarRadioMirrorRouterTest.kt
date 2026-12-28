@@ -24,6 +24,26 @@ class StarRadioMirrorRouterTest {
     }
 
     @Test
+    fun catalogBasesPreferLowCacheRealtimeSources() {
+        assertEquals(
+            listOf(
+                StarRadioMirrorRouter.GH_PROXY_BASE,
+                StarRadioMirrorRouter.OFFICIAL_BASE,
+                StarRadioMirrorRouter.RAW_GITHUB_BASE,
+                StarRadioMirrorRouter.FASTLY_BASE,
+                StarRadioMirrorRouter.GCORE_BASE,
+                StarRadioMirrorRouter.JSDELIVR_BASE,
+            ),
+            StarRadioMirrorRouter.CATALOG_BASES,
+        )
+        assertEquals(StarRadioMirrorRouter.GH_PROXY_BASE, StarRadioMirrorRouter.catalogPreferredBase())
+        assertFalse(
+            "ghfast.top 对 raw.githubusercontent.com 曲库地址不稳定，不应进入目录同步线路",
+            StarRadioMirrorRouter.CATALOG_BASES.any { it.contains("ghfast.top") },
+        )
+    }
+
+    @Test
     fun markSuccessPromotesWorkingCdnAndReordersBases() {
         StarRadioMirrorRouter.markSuccess(StarRadioMirrorRouter.JSDELIVR_BASE)
         assertEquals(StarRadioMirrorRouter.JSDELIVR_BASE, StarRadioMirrorRouter.preferredBase())
@@ -66,6 +86,12 @@ class StarRadioMirrorRouterTest {
             ),
         )
         assertEquals(
+            "data/tracks.json",
+            StarRadioMirrorRouter.extractRelativePath(
+                StarRadioMirrorRouter.RAW_GITHUB_BASE + "data/tracks.json?_t=1",
+            ),
+        )
+        assertEquals(
             "music/demo.mp3",
             StarRadioMirrorRouter.extractRelativePath(
                 StarRadioMirrorRouter.GH_PROXY_BASE + "music/demo.mp3",
@@ -82,6 +108,8 @@ class StarRadioMirrorRouterTest {
             val normalized = (base + relative).toHttpUrl().toString()
             assertEquals(relative, StarRadioMirrorRouter.extractRelativePath(normalized))
         }
+        val catalog = (StarRadioMirrorRouter.RAW_GITHUB_BASE + "data/tracks.json?_t=9").toHttpUrl().toString()
+        assertEquals("data/tracks.json", StarRadioMirrorRouter.extractRelativePath(catalog))
     }
 
     @Test
@@ -102,6 +130,53 @@ class StarRadioMirrorRouterTest {
     }
 
     @Test
+    fun catalogCandidatesIgnoreMediaPreferredCdnAndAlwaysStartWithRealtimeSources() {
+        StarRadioMirrorRouter.markSuccess(StarRadioMirrorRouter.JSDELIVR_BASE)
+        val official = StarRadioMirrorRouter.OFFICIAL_BASE + "data/tracks.json?_t=42"
+        val candidates = StarRadioMirrorRouter.candidatesForUrl(official)
+        assertEquals(StarRadioMirrorRouter.CATALOG_BASES.size, candidates.size)
+        assertEquals(
+            StarRadioMirrorRouter.GH_PROXY_BASE + "data/tracks.json?_t=42",
+            candidates.first(),
+        )
+        assertEquals(
+            StarRadioMirrorRouter.CATALOG_BASES.map { it + "data/tracks.json?_t=42" },
+            candidates,
+        )
+        assertEquals(StarRadioMirrorRouter.JSDELIVR_BASE, StarRadioMirrorRouter.preferredBase())
+    }
+
+    @Test
+    fun catalogRequestUrlAddsTimestampAndDoesNotRewriteMediaPreferredBase() {
+        StarRadioMirrorRouter.markSuccess(StarRadioMirrorRouter.GCORE_BASE)
+        val url = StarRadioMirrorRouter.catalogRequestUrl(1_700_000_000_123L)
+        assertEquals(
+            StarRadioMirrorRouter.GH_PROXY_BASE + "data/tracks.json?_t=1700000000123",
+            url,
+        )
+        assertTrue(url.contains("_t=1700000000123"))
+        assertEquals(
+            StarRadioMirrorRouter.GCORE_BASE + "music/demo.mp3",
+            StarRadioMirrorRouter.resolve("music/demo.mp3"),
+        )
+        assertEquals(
+            StarRadioMirrorRouter.GCORE_BASE,
+            StarRadioMirrorRouter.preferredBase(),
+        )
+    }
+
+    @Test
+    fun catalogFailoverCandidatesKeepCacheBustAndFallThroughJsDelivrLast() {
+        val candidates = StarRadioMirrorRouter.catalogCandidates(99L)
+        assertEquals(StarRadioMirrorRouter.GH_PROXY_BASE + "data/tracks.json?_t=99", candidates[0])
+        assertEquals(StarRadioMirrorRouter.OFFICIAL_BASE + "data/tracks.json?_t=99", candidates[1])
+        assertEquals(StarRadioMirrorRouter.RAW_GITHUB_BASE + "data/tracks.json?_t=99", candidates[2])
+        assertEquals(StarRadioMirrorRouter.FASTLY_BASE + "data/tracks.json?_t=99", candidates[3])
+        assertEquals(StarRadioMirrorRouter.JSDELIVR_BASE + "data/tracks.json?_t=99", candidates.last())
+        assertTrue(candidates.all { it.contains("?_t=99") })
+    }
+
+    @Test
     fun resolveAndRewriteGithubIoUrlsOntoPreferredCdn() {
         val resolvedCover = StarRadioMirrorRouter.resolve("covers/demo.webp")
         assertEquals(StarRadioMirrorRouter.FASTLY_BASE + "covers/demo.webp", resolvedCover)
@@ -111,7 +186,7 @@ class StarRadioMirrorRouterTest {
 
         StarRadioMirrorRouter.markSuccess(StarRadioMirrorRouter.GCORE_BASE)
         assertEquals(
-            StarRadioMirrorRouter.GCORE_BASE + "data/tracks.json",
+            StarRadioMirrorRouter.GH_PROXY_BASE + "data/tracks.json",
             StarRadioMirrorRouter.resolve(StarRadioMirrorRouter.CATALOG_RELATIVE_PATH),
         )
         assertEquals(
@@ -119,6 +194,34 @@ class StarRadioMirrorRouterTest {
             resolveUrl("/covers/demo.webp"),
         )
         assertEquals("content://media/1", resolveUrl("content://media/1"))
+        assertEquals(
+            StarRadioMirrorRouter.GH_PROXY_BASE + "data/tracks.json?_t=7",
+            StarRadioMirrorRouter.rewriteToPreferred(
+                StarRadioMirrorRouter.FASTLY_BASE + "data/tracks.json?_t=7",
+            ),
+        )
+    }
+
+    @Test
+    fun mediaSuccessDoesNotChangeCatalogRouteAndCatalogDoesNotSlowMedia() {
+        StarRadioMirrorRouter.markSuccess(StarRadioMirrorRouter.FASTLY_BASE)
+        assertEquals(
+            StarRadioMirrorRouter.GH_PROXY_BASE + "data/tracks.json",
+            StarRadioMirrorRouter.resolve("data/tracks.json"),
+        )
+
+        // 曲库目录即使从 gh-proxy / Pages 取回，也不应改写媒体首选源。
+        assertEquals(StarRadioMirrorRouter.FASTLY_BASE, StarRadioMirrorRouter.preferredBase())
+        assertEquals(
+            StarRadioMirrorRouter.FASTLY_BASE + "covers/demo.webp",
+            StarRadioMirrorRouter.resolve("covers/demo.webp"),
+        )
+        assertEquals(
+            StarRadioMirrorRouter.FASTLY_BASE + "music/demo.mp3",
+            StarRadioMirrorRouter.candidatesForUrl(
+                StarRadioMirrorRouter.OFFICIAL_BASE + "music/demo.mp3",
+            ).first(),
+        )
     }
 
     @Test

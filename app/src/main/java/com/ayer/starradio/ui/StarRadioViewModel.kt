@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import com.ayer.starradio.data.CatalogRefreshResult
 import com.ayer.starradio.data.CatalogRepository
 import com.ayer.starradio.data.CatalogState
 import com.ayer.starradio.data.LocalMusicScanner
@@ -204,8 +205,17 @@ class StarRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         viewModelScope.launch {
-            val ok = catalogRepo.refresh()
-            _message.value = if (ok) "曲库已同步（${catalogRepo.state.value.tracks.size} 首）" else "同步失败，已继续使用本地缓存"
+            when (val result = catalogRepo.refresh()) {
+                is CatalogRefreshResult.Success -> _message.value = result.message
+                is CatalogRefreshResult.Failed -> {
+                    val keptCache = catalogRepo.state.value.tracks.isNotEmpty()
+                    _message.value = if (keptCache) {
+                        "同步失败，已继续使用本地缓存：${result.reason}"
+                    } else {
+                        "同步失败：${result.reason}"
+                    }
+                }
+            }
         }
     }
 
